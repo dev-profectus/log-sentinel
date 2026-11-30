@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, patch
 
 from fastapi.testclient import TestClient
 
+from log_sentinel import __version__
 from log_sentinel.api import app
 from log_sentinel.detector import detect_alerts
 from log_sentinel.ollama_client import summarize_alerts
@@ -20,7 +21,7 @@ def test_health_endpoint() -> None:
     assert resp.status_code == 200
     body = resp.json()
     assert body["status"] == "ok"
-    assert body["version"] == "0.2.0"
+    assert body["version"] == __version__
 
 
 def test_analyze_endpoint_detects_ssh_bruteforce() -> None:
@@ -70,3 +71,18 @@ def test_analyze_endpoint_with_mocked_ai() -> None:
     data = resp.json()
     assert data["alerts"][0]["rule_id"] == "LS003"
     assert data["ai_summary"] == "Mocked SOC triage summary"
+
+
+def test_metrics_endpoint_tracks_analysis_counts() -> None:
+    before = client.get("/metrics").json()
+    logs = "\n".join(
+        f"Nov 30 14:20:0{i} srv sshd[9]: Failed password for root from 198.51.100.88 port 510{i}"
+        for i in range(5)
+    )
+    client.post("/analyze", json={"source": "ssh", "logs": logs, "use_ai": False})
+    after = client.get("/metrics").json()
+
+    assert after["requests_total"] == before["requests_total"] + 1
+    assert after["events_parsed_total"] >= before["events_parsed_total"] + 5
+    assert after["alerts_triggered_total"] >= before["alerts_triggered_total"] + 1
+    assert after["alerts_by_rule"]["LS001"] >= before["alerts_by_rule"].get("LS001", 0) + 1

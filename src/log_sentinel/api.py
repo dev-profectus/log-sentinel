@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from collections import Counter
 from typing import Any, Literal
 
 from fastapi import FastAPI, HTTPException
@@ -22,6 +23,14 @@ app = FastAPI(
     description="Deterministic log analysis (SSH, UFW, Caddy, AdGuard) with optional Ollama AI.",
 )
 
+_METRICS: dict[str, Any] = {
+    "requests_total": 0,
+    "events_parsed_total": 0,
+    "alerts_triggered_total": 0,
+    "ai_triage_calls_total": 0,
+    "alerts_by_rule": Counter(),
+}
+
 
 class AnalyzeRequest(BaseModel):
     """Payload accepted by POST /analyze."""
@@ -39,11 +48,31 @@ def health() -> dict[str, str]:
     return {"status": "ok", "version": __version__}
 
 
+@app.get("/metrics")
+def metrics() -> dict[str, Any]:
+    """Lightweight runtime counters for observability dashboards."""
+    return {
+        "version": __version__,
+        "requests_total": _METRICS["requests_total"],
+        "events_parsed_total": _METRICS["events_parsed_total"],
+        "alerts_triggered_total": _METRICS["alerts_triggered_total"],
+        "ai_triage_calls_total": _METRICS["ai_triage_calls_total"],
+        "alerts_by_rule": dict(_METRICS["alerts_by_rule"]),
+    }
+
+
 @app.post("/analyze")
 def analyze(req: AnalyzeRequest) -> dict[str, Any]:
     """Parse raw logs, run deterministic rules LS001-LS005, and optionally triage via Ollama."""
     events = parse_lines(req.logs.splitlines(), source=req.source)
     alerts = detect_alerts(events)
+
+    _METRICS["requests_total"] += 1
+    _METRICS["events_parsed_total"] += len(events)
+    _METRICS["alerts_triggered_total"] += len(alerts)
+    for alert in alerts:
+        _METRICS["alerts_by_rule"][alert.rule_id] += 1
+
     response: dict[str, Any] = {
         "source": req.source,
         "events_parsed": len(events),
@@ -54,6 +83,7 @@ def analyze(req: AnalyzeRequest) -> dict[str, Any]:
     if req.use_ai and alerts:
         target_url = req.ollama_url or DEFAULT_OLLAMA_URL
         target_model = req.ollama_model or DEFAULT_OLLAMA_MODEL
+        _METRICS["ai_triage_calls_total"] += 1
         try:
             response["ai_summary"] = summarize_alerts(
                 alerts,
