@@ -44,9 +44,7 @@ def summarize_alerts(
 
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
     conn_cls = (
-        http.client.HTTPSConnection
-        if parsed.scheme == "https"
-        else http.client.HTTPConnection
+        http.client.HTTPSConnection if parsed.scheme == "https" else http.client.HTTPConnection
     )
     payload = json.dumps(
         {
