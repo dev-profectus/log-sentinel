@@ -1,12 +1,24 @@
 # log-sentinel
 
-> Lightweight, zero-dependency Python Mini-SIEM log analyzer for **OpenSSH, UFW, Caddy JSON, and AdGuard Home** — with deterministic anomaly detection mapped to **MITRE ATT&CK** and **EU NIS2** references.
+> Lightweight Python Mini-SIEM CLI & **FastAPI** service for **OpenSSH, UFW, Caddy JSON, and AdGuard Home** logs — combining **zero-GPU deterministic detection** (mapped to **MITRE ATT&CK** & **EU NIS2**) with **optional on-demand local Ollama AI triage**.
 
 [![CI & Security](https://github.com/dev-profectus/log-sentinel/actions/workflows/ci.yml/badge.svg)](https://github.com/dev-profectus/log-sentinel/actions/workflows/ci.yml)
 [![Python](https://img.shields.io/badge/Python-3.11%2B-3776AB?style=flat-square&logo=python&logoColor=white)](https://www.python.org/)
+[![Container](https://img.shields.io/badge/GHCR-Non--Root_Image-2496ED?style=flat-square&logo=docker&logoColor=white)](https://github.com/dev-profectus/log-sentinel/pkgs/container/log-sentinel)
 [![License: MIT](https://img.shields.io/badge/License-MIT-2EA44F?style=flat-square)](LICENSE)
 
 ---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Logs["OpenSSH / UFW / Caddy / AdGuard Logs"] --> Parser["Normalized Log Parsers"]
+    Parser --> Det["Deterministic Engine (LS001–LS005)<br/>0% GPU · MITRE ATT&CK + NIS2"]
+    Det --> Out["CLI (Text / JSON) & FastAPI /analyze"]
+    Det -. "Optional --ai / use_ai=true" .-> Ollama["Local Ollama LLM<br/>(24/7 CPU or On-Demand GPU)"]
+    Ollama -. "Executive Triage & Containment" .-> Out
+```
 
 ## Detection Rules (`LS001–LS005`)
 
@@ -22,16 +34,31 @@
 
 ## Quick Start
 
+### CLI (Zero Dependencies)
 ```bash
 pip install -e .
+log-sentinel /var/log/auth.log --format json --fail-on high
 
-# Auto-detect log source and print incident report
-log-sentinel /var/log/auth.log
-
-# Output JSON for SIEM / automation pipelines
-log-sentinel /var/log/ufw.log --source ufw --format json --fail-on high
+# Optional local Ollama incident triage (never runs unless requested)
+log-sentinel /var/log/auth.log --ai --ollama-url http://127.0.0.1:11434 --ollama-model llama3.2:3b
 ```
 
-## Roadmap
+### FastAPI Service (Local or Docker GHCR)
+```bash
+pip install -e ".[api]"
+uvicorn log_sentinel.api:app --host 127.0.0.1 --port 8000
 
-- **`v0.2.0`:** FastAPI REST API + optional on-demand local **Ollama** incident triage (24/7 CPU or GPU offload) + non-root GHCR container image.
+# Or via non-root GHCR container:
+docker run --rm -p 127.0.0.1:8000:8000 ghcr.io/dev-profectus/log-sentinel:latest
+```
+
+---
+
+## Development & Testing
+
+```bash
+pip install -e ".[dev]"
+pytest -v
+ruff check src/ tests/
+bandit -r src/ -ll
+```
