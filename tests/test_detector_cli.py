@@ -1,0 +1,75 @@
+"""Unit and CLI integration tests for log-sentinel detection rules LS001-LS005."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from log_sentinel.cli import main
+from log_sentinel.detector import detect_alerts
+from log_sentinel.parsers import parse_lines
+
+
+def test_ssh_bruteforce_and_compromise_trigger_ls001_ls002() -> None:
+    lines = [
+        f"Nov 30 12:00:0{i} srv sshd[10]: Failed password for root from 198.51.100.9 port 4000{i}"
+        for i in range(5)
+    ]
+    lines.append("Nov 30 12:01:00 srv sshd[11]: Accepted publickey for root from 198.51.100.9")
+
+    alerts = detect_alerts(parse_lines(lines))
+    ids = {a.rule_id for a in alerts}
+
+    assert "LS001" in ids
+    assert "LS002" in ids
+
+
+def test_ufw_port_scan_triggers_ls003() -> None:
+    lines = [
+        f"Nov 30 12:10:00 srv kernel: [UFW BLOCK] SRC=203.0.113.5 DST=192.0.2.1 PROTO=TCP DPT={p}"
+        for p in (22, 80, 443, 3306, 8080)
+    ]
+    alerts = detect_alerts(parse_lines(lines))
+
+    assert [a.rule_id for a in alerts] == ["LS003"]
+
+
+def test_caddy_burst_and_adguard_spike_trigger_ls004_ls005(tmp_path: Path, capsys) -> None:
+    lines = [
+        json.dumps({"request": {"remote_ip": "198.51.100.77", "uri": f"/p{i}"}, "status": 403})
+        for i in range(8)
+    ]
+    lines.extend(
+        json.dumps(
+            {
+                "IP": "192.0.2.44",
+                "QH": f"c2-{i}.bad.example",
+                "Result": {"IsFiltered": True},
+            }
+        )
+        for i in range(10)
+    )
+    log_file = tmp_path / "mixed.log"
+    log_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+    rc = main([str(log_file), "--format", "json", "--fail-on", "high"])
+    captured = capsys.readouterr()
+    data = json.loads(captured.out)
+    ids = {a["rule_id"] for a in data["alerts"]}
+
+    assert rc == 1
+    assert ids == {"LS004", "LS005"}
+
+
+def test_clean_log_returns_zero(tmp_path: Path, capsys) -> None:
+    log_file = tmp_path / "clean.log"
+    log_file.write_text(
+        "Nov 30 13:00:00 srv sshd[99]: Accepted publickey for ops from 192.0.2.20 port 55555\n",
+        encoding="utf-8",
+    )
+
+    rc = main([str(log_file)])
+    captured = capsys.readouterr()
+
+    assert rc == 0
+    assert "No suspicious patterns detected" in captured.out
