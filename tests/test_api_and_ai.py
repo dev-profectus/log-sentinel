@@ -1,0 +1,72 @@
+"""Tests for the FastAPI REST service and mocked local Ollama triage client."""
+
+from __future__ import annotations
+
+import json
+from unittest.mock import MagicMock, patch
+
+from fastapi.testclient import TestClient
+
+from log_sentinel.api import app
+from log_sentinel.detector import detect_alerts
+from log_sentinel.ollama_client import summarize_alerts
+from log_sentinel.parsers import parse_lines
+
+client = TestClient(app)
+
+
+def test_health_endpoint() -> None:
+    resp = client.get("/health")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["status"] == "ok"
+    assert body["version"] == "0.2.0"
+
+
+def test_analyze_endpoint_detects_ssh_bruteforce() -> None:
+    logs = "\n".join(
+        f"Nov 30 14:00:0{i} srv sshd[9]: Failed password for root from 198.51.100.33 port 440{i}"
+        for i in range(5)
+    )
+    resp = client.post("/analyze", json={"source": "ssh", "logs": logs, "use_ai": False})
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["events_parsed"] == 5
+    assert data["alerts_count"] == 1
+    assert data["alerts"][0]["rule_id"] == "LS001"
+    assert "ai_summary" not in data
+
+
+def test_ollama_triage_client_with_mocked_http() -> None:
+    logs = [
+        f"Nov 30 14:05:0{i} srv sshd[9]: Failed password for admin from 203.0.113.19 port 500{i}"
+        for i in range(5)
+    ]
+    alerts = detect_alerts(parse_lines(logs))
+
+    fake_resp = MagicMock()
+    fake_resp.status = 200
+    fake_resp.read.return_value = json.dumps(
+        {"response": "- Block 203.0.113.19 in UFW and enforce Ed25519 keys."}
+    ).encode("utf-8")
+
+    with patch("log_sentinel.ollama_client.http.client.HTTPConnection") as mock_conn_cls:
+        mock_conn_cls.return_value.getresponse.return_value = fake_resp
+        summary = summarize_alerts(alerts, ollama_url="http://127.0.0.1:11434")
+
+    assert "203.0.113.19" in summary
+
+
+def test_analyze_endpoint_with_mocked_ai() -> None:
+    logs = "\n".join(
+        f"Nov 30 14:10:00 srv kernel: [UFW BLOCK] SRC=203.0.113.8 DST=192.0.2.1 PROTO=TCP DPT={p}"
+        for p in (22, 80, 443, 3306, 8080)
+    )
+    with patch("log_sentinel.api.summarize_alerts", return_value="Mocked SOC triage summary"):
+        resp = client.post("/analyze", json={"source": "ufw", "logs": logs, "use_ai": True})
+
+    assert resp.status_code == 200
+    data = resp.json()
+    assert data["alerts"][0]["rule_id"] == "LS003"
+    assert data["ai_summary"] == "Mocked SOC triage summary"
