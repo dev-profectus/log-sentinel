@@ -17,6 +17,7 @@ class DetectionThresholds:
     ufw_port_scan_threshold: int = 5
     http_error_burst_threshold: int = 8
     dns_block_spike_threshold: int = 10
+    sudo_fail_threshold: int = 2
 
 
 def detect_alerts(
@@ -33,6 +34,7 @@ def detect_alerts(
     ufw_counts: dict[str, int] = defaultdict(int)
     http_errors: dict[str, list[LogEvent]] = defaultdict(list)
     dns_blocks: dict[str, list[LogEvent]] = defaultdict(list)
+    sudo_fails: dict[str, list[LogEvent]] = defaultdict(list)
 
     for ev in events:
         if ev.event_type == "ssh_failed":
@@ -46,6 +48,8 @@ def detect_alerts(
             http_errors[ev.src_ip].append(ev)
         elif ev.event_type == "dns_blocked":
             dns_blocks[ev.src_ip].append(ev)
+        elif ev.event_type == "sudo_failed":
+            sudo_fails[ev.target].append(ev)
 
     # LS001: SSH brute-force / credential stuffing
     for ip, fails in ssh_fails.items():
@@ -140,6 +144,24 @@ def detect_alerts(
                     mitre_technique="T1071.004 (Application Layer Protocol: DNS)",
                     nis2_reference="NIS2 Art. 21(2)(b) - Endpoint/DNS containment",
                     recommended_action=f"Audit client {ip} for malware, adware, or C2 beaconing.",
+                )
+            )
+
+    # LS006: Repeated sudo privilege escalation failures
+    for user, fails in sudo_fails.items():
+        if len(fails) >= cfg.sudo_fail_threshold:
+            alerts.append(
+                Alert(
+                    rule_id="LS006",
+                    severity=Severity.HIGH,
+                    source="ssh",
+                    title="Repeated sudo privilege escalation failures",
+                    src_ip="local",
+                    evidence_count=len(fails),
+                    detail=f"{len(fails)} failed sudo attempts by user '{user}'.",
+                    mitre_technique="T1548.003 (Sudo and Sudo Caching)",
+                    nis2_reference="NIS2 Art. 21(2)(i) - Access control policies",
+                    recommended_action=f"Audit sudoers privileges and sessions for '{user}'.",
                 )
             )
 
