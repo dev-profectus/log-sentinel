@@ -55,6 +55,17 @@ docker run --rm -p 127.0.0.1:8000:8000 ghcr.io/dev-profectus/log-sentinel:latest
 
 ---
 
+### Sliding Time Windows, Allowlists & Optional API Key
+```bash
+# Correlate bursts within a 5-minute window, ignore trusted VPN CIDR, export Markdown
+log-sentinel /var/log/auth.log --window-seconds 300 --allowlist 100.64.0.0/10 --format markdown
+
+# Optional API Key enforcement on POST /analyze
+LOG_SENTINEL_API_KEY="your-random-secret" uvicorn log_sentinel.api:app --host 127.0.0.1 --port 8000
+```
+
+---
+
 ## Development & Testing
 
 ```bash
