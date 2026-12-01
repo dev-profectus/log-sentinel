@@ -94,3 +94,32 @@ def test_rules_catalog_endpoint() -> None:
     body = resp.json()
     assert body["rules_count"] == 6
     assert any(r["rule_id"] == "LS006" for r in body["rules"])
+
+
+def test_optional_api_key_enforcement(monkeypatch) -> None:
+    monkeypatch.setenv("LOG_SENTINEL_API_KEY", "unit-test-key")
+    payload = {
+        "source": "ssh",
+        "logs": "Dec 01 10:00:01 srv sshd[1]: Failed password for root from 198.51.100.1 port 22",
+    }
+
+    assert client.post("/analyze", json=payload).status_code == 401
+    assert client.post("/analyze", json=payload, headers={"X-API-Key": "wrong"}).status_code == 401
+    assert (
+        client.post("/analyze", json=payload, headers={"X-API-Key": "unit-test-key"}).status_code
+        == 200
+    )
+
+
+def test_analyze_respects_allowlist_and_window(monkeypatch) -> None:
+    monkeypatch.delenv("LOG_SENTINEL_API_KEY", raising=False)
+    logs = "\n".join(
+        f"Dec 01 10:00:0{i} srv sshd[9]: Failed password for root from 198.51.100.99 port 520{i}"
+        for i in range(5)
+    )
+    resp = client.post(
+        "/analyze",
+        json={"source": "ssh", "logs": logs, "allowlist": ["198.51.100.99"], "window_seconds": 300},
+    )
+    assert resp.status_code == 200
+    assert resp.json()["alerts_count"] == 0

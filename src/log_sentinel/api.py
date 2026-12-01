@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
+import hmac
 import os
 from collections import Counter
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException
 from pydantic import BaseModel, Field
 
 from log_sentinel import __version__
-from log_sentinel.detector import detect_alerts
+from log_sentinel.detector import DetectionThresholds, detect_alerts
 from log_sentinel.ollama_client import OllamaError, summarize_alerts
 from log_sentinel.parsers import parse_lines
 
@@ -30,17 +31,6 @@ _METRICS: dict[str, Any] = {
     "ai_triage_calls_total": 0,
     "alerts_by_rule": Counter(),
 }
-
-
-class AnalyzeRequest(BaseModel):
-    """Payload accepted by POST /analyze."""
-
-    source: Literal["auto", "ssh", "ufw", "caddy", "adguard"] = "auto"
-    logs: str = Field(..., min_length=1, max_length=500_000)
-    use_ai: bool = False
-    ollama_url: str | None = None
-    ollama_model: str | None = None
-
 
 RULES_CATALOG: list[dict[str, str]] = [
     {
@@ -88,16 +78,37 @@ RULES_CATALOG: list[dict[str, str]] = [
 ]
 
 
-@app.get("/rules")
-def list_rules() -> dict[str, Any]:
-    """Return active deterministic detection rules mapped to MITRE ATT&CK and EU NIS2."""
-    return {"version": __version__, "rules_count": len(RULES_CATALOG), "rules": RULES_CATALOG}
+class AnalyzeRequest(BaseModel):
+    """Payload accepted by POST /analyze."""
+
+    source: Literal["auto", "ssh", "ufw", "caddy", "adguard"] = "auto"
+    logs: str = Field(..., min_length=1, max_length=500_000)
+    use_ai: bool = False
+    ollama_url: str | None = None
+    ollama_model: str | None = None
+    allowlist: list[str] = Field(default_factory=list)
+    window_seconds: int | None = Field(default=None, ge=1, le=86_400)
+
+
+def _check_api_key(provided: str | None) -> None:
+    """Enforce X-API-Key when LOG_SENTINEL_API_KEY is configured."""
+    expected = os.getenv("LOG_SENTINEL_API_KEY", "").strip()
+    if not expected:
+        return
+    if not provided or not hmac.compare_digest(provided, expected):
+        raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key.")
 
 
 @app.get("/health")
 def health() -> dict[str, str]:
     """Liveness endpoint for container healthchecks and Uptime Kuma."""
     return {"status": "ok", "version": __version__}
+
+
+@app.get("/rules")
+def list_rules() -> dict[str, Any]:
+    """Return active deterministic detection rules mapped to MITRE ATT&CK and EU NIS2."""
+    return {"version": __version__, "rules_count": len(RULES_CATALOG), "rules": RULES_CATALOG}
 
 
 @app.get("/metrics")
@@ -114,10 +125,19 @@ def metrics() -> dict[str, Any]:
 
 
 @app.post("/analyze")
-def analyze(req: AnalyzeRequest) -> dict[str, Any]:
-    """Parse raw logs, run deterministic rules LS001-LS005, and optionally triage via Ollama."""
+def analyze(
+    req: AnalyzeRequest,
+    x_api_key: Annotated[str | None, Header()] = None,
+) -> dict[str, Any]:
+    """Parse raw logs, run deterministic rules LS001-LS006, and optionally triage via Ollama."""
+    _check_api_key(x_api_key)
+
+    thresholds = DetectionThresholds(
+        window_seconds=req.window_seconds,
+        allowlist=tuple(req.allowlist),
+    )
     events = parse_lines(req.logs.splitlines(), source=req.source)
-    alerts = detect_alerts(events)
+    alerts = detect_alerts(events, thresholds=thresholds)
 
     _METRICS["requests_total"] += 1
     _METRICS["events_parsed_total"] += len(events)
