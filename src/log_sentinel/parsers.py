@@ -14,6 +14,10 @@ SSH_FAIL_RE = re.compile(
 SSH_ACCEPT_RE = re.compile(
     r"Accepted (?:password|publickey) for (?P<user>\S+) from (?P<ip>[0-9a-fA-F:.]+)"
 )
+SUDO_FAIL_RE = re.compile(
+    r"sudo:.*?(?:\b(?P<user>\S+)\s*:\s*(?:user NOT in sudoers|\d+ incorrect password attempts))"
+    r"|pam_unix\(sudo:auth\): authentication failure;.*?user=(?P<pam_user>\S+)"
+)
 UFW_BLOCK_RE = re.compile(
     r"\[UFW BLOCK\].*?\bSRC=(?P<src>\S+).*?\bDST=(?P<dst>\S+).*?\bPROTO=(?P<proto>\S+)"
     r"(?:.*?\bDPT=(?P<dpt>\d+))?"
@@ -38,6 +42,16 @@ def parse_ssh_line(line: str) -> LogEvent | None:
             src_ip=match.group("ip"),
             target=match.group("user"),
             status="accepted",
+            raw=line.strip(),
+        )
+    if match := SUDO_FAIL_RE.search(line):
+        user = match.group("user") or match.group("pam_user") or "unknown"
+        return LogEvent(
+            source="ssh",
+            event_type="sudo_failed",
+            src_ip="local",
+            target=user,
+            status="failed",
             raw=line.strip(),
         )
     return None

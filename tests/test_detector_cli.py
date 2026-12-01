@@ -73,3 +73,14 @@ def test_clean_log_returns_zero(tmp_path: Path, capsys) -> None:
 
     assert rc == 0
     assert "No suspicious patterns detected" in captured.out
+
+
+def test_ls006_detects_sudo_privilege_escalation_failures() -> None:
+    lines = [
+        "Dec 01 18:00:01 srv sudo: guest : user NOT in sudoers ; TTY=pts/0 ; COMMAND=/bin/sh",
+        "Dec 01 18:00:05 srv sudo: guest : 3 incorrect password attempts ; TTY=pts/0",
+    ]
+    alerts = detect_alerts(parse_lines(lines, source="ssh"))
+    assert len(alerts) == 1
+    assert alerts[0].rule_id == "LS006"
+    assert alerts[0].mitre_technique.startswith("T1548.003")
