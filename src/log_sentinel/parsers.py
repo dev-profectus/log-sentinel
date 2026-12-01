@@ -1,12 +1,21 @@
-"""Log parsers for OpenSSH, UFW, Caddy JSON access logs, and AdGuard Home query logs."""
+"""Log parsers for OpenSSH/PAM, UFW, Caddy JSON access logs, and AdGuard Home query logs."""
 
 from __future__ import annotations
 
 import json
 import re
+from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from log_sentinel.models import LogEvent
+
+SYSLOG_TS_RE = re.compile(
+    r"^(?P<mon>[A-Z][a-z]{2})\s+(?P<day>\d{1,2})\s+(?P<hms>\d{2}:\d{2}:\d{2})"
+)
+ISO_TS_RE = re.compile(
+    r"^(?P<iso>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)"
+)
 
 SSH_FAIL_RE = re.compile(
     r"Failed (?:password|publickey) for (?:invalid user )?(?P<user>\S+) from (?P<ip>[0-9a-fA-F:.]+)"
@@ -24,8 +33,48 @@ UFW_BLOCK_RE = re.compile(
 )
 
 
+def _extract_text_timestamp(line: str) -> float | None:
+    """Parse ISO-8601 or BSD syslog timestamps into UTC epoch seconds."""
+    stripped = line.lstrip()
+    if m := ISO_TS_RE.match(stripped):
+        try:
+            dt = datetime.fromisoformat(m.group("iso").replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=UTC)
+            return dt.timestamp()
+        except ValueError:
+            return None
+    if m := SYSLOG_TS_RE.match(stripped):
+        year = datetime.now(UTC).year
+        raw_ts = f"{year} {m.group('mon')} {int(m.group('day')):02d} {m.group('hms')}"
+        try:
+            dt = datetime.strptime(raw_ts, "%Y %b %d %H:%M:%S").replace(tzinfo=UTC)
+            return dt.timestamp()
+        except ValueError:
+            return None
+    return None
+
+
+def _extract_json_timestamp(obj: dict[str, Any]) -> float | None:
+    """Extract numeric (Caddy ts) or ISO-8601 (AdGuard T) timestamps."""
+    ts_val = obj.get("ts")
+    if isinstance(ts_val, (int, float)):
+        return float(ts_val)
+    iso_val = obj.get("T")
+    if isinstance(iso_val, str) and iso_val:
+        try:
+            dt = datetime.fromisoformat(iso_val.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=UTC)
+            return dt.timestamp()
+        except ValueError:
+            return None
+    return None
+
+
 def parse_ssh_line(line: str) -> LogEvent | None:
-    """Parse an OpenSSH auth.log line."""
+    """Parse an OpenSSH or PAM sudo auth.log line."""
+    ts = _extract_text_timestamp(line)
     if match := SSH_FAIL_RE.search(line):
         return LogEvent(
             source="ssh",
@@ -34,6 +83,7 @@ def parse_ssh_line(line: str) -> LogEvent | None:
             target=match.group("user"),
             status="failed",
             raw=line.strip(),
+            timestamp=ts,
         )
     if match := SSH_ACCEPT_RE.search(line):
         return LogEvent(
@@ -43,6 +93,7 @@ def parse_ssh_line(line: str) -> LogEvent | None:
             target=match.group("user"),
             status="accepted",
             raw=line.strip(),
+            timestamp=ts,
         )
     if match := SUDO_FAIL_RE.search(line):
         user = match.group("user") or match.group("pam_user") or "unknown"
@@ -53,6 +104,7 @@ def parse_ssh_line(line: str) -> LogEvent | None:
             target=user,
             status="failed",
             raw=line.strip(),
+            timestamp=ts,
         )
     return None
 
@@ -68,6 +120,7 @@ def parse_ufw_line(line: str) -> LogEvent | None:
             target=f"{match.group('proto')}/{port}",
             status="blocked",
             raw=line.strip(),
+            timestamp=_extract_text_timestamp(line),
         )
     return None
 
@@ -84,7 +137,8 @@ def parse_json_line(line: str, expected_source: str = "auto") -> LogEvent | None
     if not isinstance(obj, dict):
         return None
 
-    # Caddy structured JSON access log
+    ts = _extract_json_timestamp(obj)
+
     if expected_source in ("auto", "caddy") and isinstance(obj.get("request"), dict):
         req = obj["request"]
         raw_ip = str(req.get("client_ip") or req.get("remote_ip") or "").strip()
@@ -99,9 +153,9 @@ def parse_json_line(line: str, expected_source: str = "auto") -> LogEvent | None
                 target=uri,
                 status=status,
                 raw=stripped,
+                timestamp=ts,
             )
 
-    # AdGuard Home querylog.json (JSONL)
     if expected_source in ("auto", "adguard") and "IP" in obj and "QH" in obj:
         result = obj.get("Result")
         is_filtered = isinstance(result, dict) and bool(result.get("IsFiltered", False))
@@ -112,6 +166,7 @@ def parse_json_line(line: str, expected_source: str = "auto") -> LogEvent | None
             target=str(obj.get("QH", "")).strip(),
             status="blocked" if is_filtered else "allowed",
             raw=stripped,
+            timestamp=ts,
         )
 
     return None

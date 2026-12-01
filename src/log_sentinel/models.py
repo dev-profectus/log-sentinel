@@ -34,6 +34,7 @@ class LogEvent:
     target: str = ""
     status: str = ""
     raw: str = ""
+    timestamp: float | None = None
 
 
 @dataclass(frozen=True)

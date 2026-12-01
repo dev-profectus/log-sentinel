@@ -84,3 +84,34 @@ def test_ls006_detects_sudo_privilege_escalation_failures() -> None:
     assert len(alerts) == 1
     assert alerts[0].rule_id == "LS006"
     assert alerts[0].mitre_technique.startswith("T1548.003")
+
+
+def test_allowlist_ignores_trusted_ip_and_cidr() -> None:
+    from log_sentinel.detector import DetectionThresholds
+
+    lines = [
+        f"Dec 01 10:00:0{i} srv sshd[9]: Failed password for root from 198.51.100.25 port 400{i}"
+        for i in range(6)
+    ]
+    cfg = DetectionThresholds(allowlist=("198.51.100.0/24",))
+    alerts = detect_alerts(parse_lines(lines, source="ssh"), thresholds=cfg)
+    assert alerts == []
+
+
+def test_sliding_window_separates_spread_out_events() -> None:
+    from log_sentinel.detector import DetectionThresholds
+
+    spread_lines = [
+        f"Dec 01 0{i}:00:00 srv sshd[9]: Failed password for root from 203.0.113.55 port 400{i}"
+        for i in range(1, 6)
+    ]
+    cfg = DetectionThresholds(window_seconds=300)
+    assert detect_alerts(parse_lines(spread_lines, source="ssh"), thresholds=cfg) == []
+
+    burst_lines = [
+        f"Dec 01 10:00:0{i} srv sshd[9]: Failed password for root from 203.0.113.55 port 400{i}"
+        for i in range(1, 6)
+    ]
+    alerts = detect_alerts(parse_lines(burst_lines, source="ssh"), thresholds=cfg)
+    assert len(alerts) == 1
+    assert alerts[0].rule_id == "LS001"

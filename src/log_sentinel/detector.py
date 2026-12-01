@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import ipaddress
 from collections import defaultdict
 from dataclasses import dataclass
 
 from log_sentinel.models import SEVERITY_RANK, Alert, LogEvent, Severity
 
+IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
+
 
 @dataclass(frozen=True)
 class DetectionThresholds:
-    """Configurable thresholds for deterministic anomaly detection."""
+    """Configurable thresholds, sliding time window, and IP/CIDR allowlist."""
 
     ssh_fail_threshold: int = 5
     ssh_compromise_min_fails: int = 3
@@ -18,32 +21,79 @@ class DetectionThresholds:
     http_error_burst_threshold: int = 8
     dns_block_spike_threshold: int = 10
     sudo_fail_threshold: int = 2
+    window_seconds: int | None = None
+    allowlist: tuple[str, ...] = ()
+
+
+def _compile_allowlist(entries: tuple[str, ...]) -> list[IPNetwork]:
+    nets: list[IPNetwork] = []
+    for item in entries:
+        cleaned = item.strip()
+        if not cleaned:
+            continue
+        try:
+            nets.append(ipaddress.ip_network(cleaned, strict=False))
+        except ValueError:
+            continue
+    return nets
+
+
+def _is_allowlisted(ip_str: str, networks: list[IPNetwork]) -> bool:
+    if not networks or ip_str in ("", "local"):
+        return False
+    try:
+        addr = ipaddress.ip_address(ip_str)
+    except ValueError:
+        return False
+    return any(addr in net for net in networks)
+
+
+def _densest_window(events: list[LogEvent], window_seconds: int | None) -> list[LogEvent]:
+    """Return the largest subset of events falling inside window_seconds."""
+    if window_seconds is None or len(events) <= 1:
+        return events
+    timed = [e for e in events if e.timestamp is not None]
+    if len(timed) != len(events):
+        return events
+
+    ordered = sorted(timed, key=lambda e: float(e.timestamp or 0.0))
+    best_start = 0
+    best_end = 0
+    left = 0
+    for right, ev in enumerate(ordered):
+        r_ts = float(ev.timestamp or 0.0)
+        while r_ts - float(ordered[left].timestamp or 0.0) > window_seconds:
+            left += 1
+        if right - left > best_end - best_start:
+            best_start, best_end = left, right
+    return ordered[best_start : best_end + 1]
 
 
 def detect_alerts(
     events: list[LogEvent],
     thresholds: DetectionThresholds | None = None,
 ) -> list[Alert]:
-    """Run deterministic security rules LS001-LS005 against parsed log events."""
+    """Run deterministic security rules LS001-LS006 against parsed log events."""
     cfg = thresholds or DetectionThresholds()
+    allow_nets = _compile_allowlist(cfg.allowlist)
     alerts: list[Alert] = []
 
     ssh_fails: dict[str, list[LogEvent]] = defaultdict(list)
     ssh_accepts: dict[str, list[LogEvent]] = defaultdict(list)
-    ufw_ports: dict[str, set[str]] = defaultdict(set)
-    ufw_counts: dict[str, int] = defaultdict(int)
+    ufw_blocks: dict[str, list[LogEvent]] = defaultdict(list)
     http_errors: dict[str, list[LogEvent]] = defaultdict(list)
     dns_blocks: dict[str, list[LogEvent]] = defaultdict(list)
     sudo_fails: dict[str, list[LogEvent]] = defaultdict(list)
 
     for ev in events:
+        if _is_allowlisted(ev.src_ip, allow_nets):
+            continue
         if ev.event_type == "ssh_failed":
             ssh_fails[ev.src_ip].append(ev)
         elif ev.event_type == "ssh_accepted":
             ssh_accepts[ev.src_ip].append(ev)
         elif ev.event_type == "ufw_block":
-            ufw_ports[ev.src_ip].add(ev.target)
-            ufw_counts[ev.src_ip] += 1
+            ufw_blocks[ev.src_ip].append(ev)
         elif ev.event_type == "http_request" and ev.status in ("401", "403", "404"):
             http_errors[ev.src_ip].append(ev)
         elif ev.event_type == "dns_blocked":
@@ -53,8 +103,9 @@ def detect_alerts(
 
     # LS001: SSH brute-force / credential stuffing
     for ip, fails in ssh_fails.items():
-        if len(fails) >= cfg.ssh_fail_threshold:
-            users = sorted({e.target for e in fails})
+        burst = _densest_window(fails, cfg.window_seconds)
+        if len(burst) >= cfg.ssh_fail_threshold:
+            users = sorted({e.target for e in burst})
             alerts.append(
                 Alert(
                     rule_id="LS001",
@@ -62,8 +113,8 @@ def detect_alerts(
                     source="ssh",
                     title="SSH brute-force attempt detected",
                     src_ip=ip,
-                    evidence_count=len(fails),
-                    detail=f"{len(fails)} failed SSH logins targeting: {', '.join(users[:5])}.",
+                    evidence_count=len(burst),
+                    detail=f"{len(burst)} failed SSH logins targeting: {', '.join(users[:5])}.",
                     mitre_technique="T1110 (Brute Force)",
                     nis2_reference="NIS2 Art. 21(2)(b) - Incident handling",
                     recommended_action=f"Verify UFW SSH allowlist and block {ip} if unauthorized.",
@@ -72,7 +123,8 @@ def detect_alerts(
 
     # LS002: Possible SSH compromise (repeated failures followed by Accepted)
     for ip, accepts in ssh_accepts.items():
-        fail_count = len(ssh_fails.get(ip, []))
+        fail_burst = _densest_window(ssh_fails.get(ip, []), cfg.window_seconds)
+        fail_count = len(fail_burst)
         if fail_count >= cfg.ssh_compromise_min_fails:
             users = sorted({e.target for e in accepts})
             alerts.append(
@@ -91,7 +143,9 @@ def detect_alerts(
             )
 
     # LS003: UFW multi-port reconnaissance / port scan
-    for ip, ports in ufw_ports.items():
+    for ip, blocks in ufw_blocks.items():
+        burst = _densest_window(blocks, cfg.window_seconds)
+        ports = {e.target for e in burst}
         if len(ports) >= cfg.ufw_port_scan_threshold:
             sample = ", ".join(sorted(ports)[:6])
             alerts.append(
@@ -101,7 +155,7 @@ def detect_alerts(
                     source="ufw",
                     title="Host firewall port scan detected",
                     src_ip=ip,
-                    evidence_count=ufw_counts[ip],
+                    evidence_count=len(burst),
                     detail=f"{len(ports)} distinct blocked ports probed ({sample}).",
                     mitre_technique="T1046 (Network Service Discovery)",
                     nis2_reference="NIS2 Art. 21(2)(b) - Network monitoring",
@@ -111,8 +165,9 @@ def detect_alerts(
 
     # LS004: Reverse-proxy HTTP 401/403/404 probing burst
     for ip, errs in http_errors.items():
-        if len(errs) >= cfg.http_error_burst_threshold:
-            uris = sorted({e.target for e in errs})[:4]
+        burst = _densest_window(errs, cfg.window_seconds)
+        if len(burst) >= cfg.http_error_burst_threshold:
+            uris = sorted({e.target for e in burst})[:4]
             alerts.append(
                 Alert(
                     rule_id="LS004",
@@ -120,18 +175,19 @@ def detect_alerts(
                     source="caddy",
                     title="Reverse-proxy HTTP probing or auth error burst",
                     src_ip=ip,
-                    evidence_count=len(errs),
-                    detail=f"{len(errs)} HTTP 401/403/404 hits (e.g. {', '.join(uris)}).",
+                    evidence_count=len(burst),
+                    detail=f"{len(burst)} HTTP 401/403/404 hits (e.g. {', '.join(uris)}).",
                     mitre_technique="T1595 (Active Scanning)",
                     nis2_reference="NIS2 Art. 21(2)(b) - Access anomaly detection",
                     recommended_action=f"Inspect Caddy remote_ip allowlists for source {ip}.",
                 )
             )
 
-    # LS005: AdGuard Home excessive blocked DNS queries (potential beaconing/malware)
+    # LS005: AdGuard Home excessive blocked DNS queries
     for ip, blocked in dns_blocks.items():
-        if len(blocked) >= cfg.dns_block_spike_threshold:
-            domains = sorted({e.target for e in blocked})[:4]
+        burst = _densest_window(blocked, cfg.window_seconds)
+        if len(burst) >= cfg.dns_block_spike_threshold:
+            domains = sorted({e.target for e in burst})[:4]
             alerts.append(
                 Alert(
                     rule_id="LS005",
@@ -139,8 +195,8 @@ def detect_alerts(
                     source="adguard",
                     title="Excessive blocked DNS queries from client",
                     src_ip=ip,
-                    evidence_count=len(blocked),
-                    detail=f"{len(blocked)} blocked queries (e.g. {', '.join(domains)}).",
+                    evidence_count=len(burst),
+                    detail=f"{len(burst)} blocked queries (e.g. {', '.join(domains)}).",
                     mitre_technique="T1071.004 (Application Layer Protocol: DNS)",
                     nis2_reference="NIS2 Art. 21(2)(b) - Endpoint/DNS containment",
                     recommended_action=f"Audit client {ip} for malware, adware, or C2 beaconing.",
@@ -149,7 +205,8 @@ def detect_alerts(
 
     # LS006: Repeated sudo privilege escalation failures
     for user, fails in sudo_fails.items():
-        if len(fails) >= cfg.sudo_fail_threshold:
+        burst = _densest_window(fails, cfg.window_seconds)
+        if len(burst) >= cfg.sudo_fail_threshold:
             alerts.append(
                 Alert(
                     rule_id="LS006",
@@ -157,8 +214,8 @@ def detect_alerts(
                     source="ssh",
                     title="Repeated sudo privilege escalation failures",
                     src_ip="local",
-                    evidence_count=len(fails),
-                    detail=f"{len(fails)} failed sudo attempts by user '{user}'.",
+                    evidence_count=len(burst),
+                    detail=f"{len(burst)} failed sudo attempts by user '{user}'.",
                     mitre_technique="T1548.003 (Sudo and Sudo Caching)",
                     nis2_reference="NIS2 Art. 21(2)(i) - Access control policies",
                     recommended_action=f"Audit sudoers privileges and sessions for '{user}'.",
