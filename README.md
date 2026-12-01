@@ -14,13 +14,13 @@
 ```mermaid
 flowchart LR
     Logs["OpenSSH / UFW / Caddy / AdGuard Logs"] --> Parser["Normalized Log Parsers"]
-    Parser --> Det["Deterministic Engine (LS001–LS005)<br/>0% GPU · MITRE ATT&CK + NIS2"]
+    Parser --> Det["Deterministic Engine (LS001–LS006)<br/>0% GPU · MITRE ATT&CK + NIS2"]
     Det --> Out["CLI (Text / JSON) & FastAPI /analyze"]
     Det -. "Optional --ai / use_ai=true" .-> Ollama["Local Ollama LLM<br/>(24/7 CPU or On-Demand GPU)"]
     Ollama -. "Executive Triage & Containment" .-> Out
 ```
 
-## Detection Rules (`LS001–LS005`)
+## Detection Rules (`LS001–LS006`)
 
 | Rule | Severity | Source | Pattern | MITRE ATT&CK | NIS2 Mapping |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -29,6 +29,7 @@ flowchart LR
 | **`LS003`** | `MEDIUM` | UFW | Multi-port blocked probe scan | `T1046` (Network Discovery) | Art. 21(2)(b) |
 | **`LS004`** | `MEDIUM` | Caddy JSON | Burst of HTTP `401`/`403`/`404` probes | `T1595` (Active Scanning) | Art. 21(2)(b) |
 | **`LS005`** | `HIGH` | AdGuard Home | Spike in filtered/blocked DNS queries | `T1071.004` (DNS) | Art. 21(2)(b) |
+| **`LS006`** | `HIGH` | OpenSSH/PAM | Repeated `sudo` privilege escalation failures | `T1548.003` (Sudo) | Art. 21(2)(i) |
 
 ---
 

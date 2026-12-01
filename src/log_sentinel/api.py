@@ -42,6 +42,58 @@ class AnalyzeRequest(BaseModel):
     ollama_model: str | None = None
 
 
+RULES_CATALOG: list[dict[str, str]] = [
+    {
+        "rule_id": "LS001",
+        "severity": "HIGH",
+        "source": "ssh",
+        "mitre_technique": "T1110 (Brute Force)",
+        "nis2_reference": "NIS2 Art. 21(2)(b)",
+    },
+    {
+        "rule_id": "LS002",
+        "severity": "CRITICAL",
+        "source": "ssh",
+        "mitre_technique": "T1078 (Valid Accounts)",
+        "nis2_reference": "NIS2 Art. 23 (24h Early Warning)",
+    },
+    {
+        "rule_id": "LS003",
+        "severity": "MEDIUM",
+        "source": "ufw",
+        "mitre_technique": "T1046 (Network Service Discovery)",
+        "nis2_reference": "NIS2 Art. 21(2)(b)",
+    },
+    {
+        "rule_id": "LS004",
+        "severity": "MEDIUM",
+        "source": "caddy",
+        "mitre_technique": "T1595 (Active Scanning)",
+        "nis2_reference": "NIS2 Art. 21(2)(b)",
+    },
+    {
+        "rule_id": "LS005",
+        "severity": "HIGH",
+        "source": "adguard",
+        "mitre_technique": "T1071.004 (DNS)",
+        "nis2_reference": "NIS2 Art. 21(2)(b)",
+    },
+    {
+        "rule_id": "LS006",
+        "severity": "HIGH",
+        "source": "ssh",
+        "mitre_technique": "T1548.003 (Sudo and Sudo Caching)",
+        "nis2_reference": "NIS2 Art. 21(2)(i)",
+    },
+]
+
+
+@app.get("/rules")
+def list_rules() -> dict[str, Any]:
+    """Return active deterministic detection rules mapped to MITRE ATT&CK and EU NIS2."""
+    return {"version": __version__, "rules_count": len(RULES_CATALOG), "rules": RULES_CATALOG}
+
+
 @app.get("/health")
 def health() -> dict[str, str]:
     """Liveness endpoint for container healthchecks and Uptime Kuma."""

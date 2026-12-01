@@ -86,3 +86,11 @@ def test_metrics_endpoint_tracks_analysis_counts() -> None:
     assert after["events_parsed_total"] >= before["events_parsed_total"] + 5
     assert after["alerts_triggered_total"] >= before["alerts_triggered_total"] + 1
     assert after["alerts_by_rule"]["LS001"] >= before["alerts_by_rule"].get("LS001", 0) + 1
+
+
+def test_rules_catalog_endpoint() -> None:
+    resp = client.get("/rules")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["rules_count"] == 6
+    assert any(r["rule_id"] == "LS006" for r in body["rules"])

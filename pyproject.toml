@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "log-sentinel"
-version = "0.2.1"
+version = "0.3.0"
 description = "Deterministic Mini-SIEM log analyzer & FastAPI service with optional local Ollama AI triage"
 readme = "README.md"
 license = { file = "LICENSE" }
