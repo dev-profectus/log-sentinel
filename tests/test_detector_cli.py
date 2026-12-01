@@ -115,3 +115,23 @@ def test_sliding_window_separates_spread_out_events() -> None:
     alerts = detect_alerts(parse_lines(burst_lines, source="ssh"), thresholds=cfg)
     assert len(alerts) == 1
     assert alerts[0].rule_id == "LS001"
+
+
+def test_cli_markdown_output_and_allowlist(tmp_path, capsys) -> None:
+    from log_sentinel.cli import main
+
+    sample = tmp_path / "auth.log"
+    sample.write_text(
+        "\n".join(
+            f"Dec 01 12:00:0{i} srv sshd[5]: Failed password for root from 198.51.100.70 port 50{i}"
+            for i in range(5)
+        ),
+        encoding="utf-8",
+    )
+    rc = main([str(sample), "--format", "markdown", "--fail-on", "none"])
+    out = capsys.readouterr().out
+    assert rc == 0
+    assert "| `HIGH` | `LS001` |" in out
+
+    rc_allow = main([str(sample), "--allowlist", "198.51.100.70", "--fail-on", "high"])
+    assert rc_allow == 0

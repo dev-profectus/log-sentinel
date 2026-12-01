@@ -9,7 +9,7 @@ import sys
 from pathlib import Path
 
 from log_sentinel import __version__
-from log_sentinel.detector import detect_alerts
+from log_sentinel.detector import DetectionThresholds, detect_alerts
 from log_sentinel.models import AnalysisReport, Severity
 from log_sentinel.ollama_client import OllamaError, summarize_alerts
 from log_sentinel.parsers import parse_log_file
@@ -39,6 +39,32 @@ def format_text_report(report: AnalysisReport, ai_summary: str | None = None) ->
     return "\n".join(lines)
 
 
+def format_markdown_report(report: AnalysisReport, ai_summary: str | None = None) -> str:
+    """Render GitHub-Flavored Markdown table for incident tickets and CI summaries."""
+    lines = [
+        f"## log-sentinel Report: `{report.target}`",
+        "",
+        f"Events parsed: **{report.events_parsed}** | Alerts: **{len(report.alerts)}**",
+        "",
+    ]
+    if not report.alerts:
+        lines.append("No suspicious patterns detected.")
+        return "\n".join(lines)
+
+    lines.append("| Severity | Rule | Source | Src IP | Evidence | MITRE | NIS2 |")
+    lines.append("| :--- | :--- | :--- | :--- | ---: | :--- | :--- |")
+    for a in report.alerts:
+        lines.append(
+            f"| `{a.severity.value}` | `{a.rule_id}` | `{a.source}` | "
+            f"`{a.src_ip}` | {a.evidence_count} | {a.mitre_technique} | {a.nis2_reference} |"
+        )
+
+    if ai_summary:
+        lines.extend(["", "### Local Ollama AI Triage", "", ai_summary.strip()])
+
+    return "\n".join(lines)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="log-sentinel",
@@ -53,9 +79,26 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--format",
-        choices=("text", "json"),
+        choices=("text", "json", "markdown"),
         default="text",
-        help="Output format (default: text).",
+        help="Output format: text, json, or markdown (default: text).",
+    )
+    parser.add_argument(
+        "--allowlist",
+        default="",
+        help="Comma-separated trusted IPs or CIDRs to ignore (e.g. 192.0.2.10,100.64.0.0/10).",
+    )
+    parser.add_argument(
+        "--window-seconds",
+        type=int,
+        default=None,
+        help="Optional sliding correlation window in seconds (e.g. 300).",
+    )
+    parser.add_argument(
+        "--ssh-threshold",
+        type=int,
+        default=5,
+        help="Failed SSH attempts threshold for LS001 (default: 5).",
     )
     parser.add_argument(
         "--ai",
@@ -94,8 +137,15 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Error: Log file not found: {args.target}", file=sys.stderr)
         return 2
 
+    allow_tuple = tuple(i.strip() for i in args.allowlist.split(",") if i.strip())
+    thresholds = DetectionThresholds(
+        ssh_fail_threshold=args.ssh_threshold,
+        window_seconds=args.window_seconds,
+        allowlist=allow_tuple,
+    )
+
     events = parse_log_file(args.target, source=args.source)
-    alerts = detect_alerts(events)
+    alerts = detect_alerts(events, thresholds=thresholds)
     report = AnalysisReport(
         target=str(args.target),
         events_parsed=len(events),
@@ -118,6 +168,8 @@ def main(argv: list[str] | None = None) -> int:
         if ai_summary:
             payload["ai_summary"] = ai_summary
         print(json.dumps(payload, indent=2))
+    elif args.format == "markdown":
+        print(format_markdown_report(report, ai_summary=ai_summary))
     else:
         print(format_text_report(report, ai_summary=ai_summary))
 
