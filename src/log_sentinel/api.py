@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hmac
 import os
+import threading
 from collections import Counter
 from typing import Annotated, Any, Literal
 
@@ -25,6 +26,7 @@ app = FastAPI(
     description="Deterministic log analysis (SSH, UFW, Caddy, AdGuard) with optional Ollama AI.",
 )
 
+_METRICS_LOCK = threading.Lock()
 _METRICS: dict[str, Any] = {
     "requests_total": 0,
     "events_parsed_total": 0,
@@ -114,14 +116,15 @@ def list_rules() -> dict[str, Any]:
 @app.get("/metrics")
 def metrics() -> dict[str, Any]:
     """Lightweight runtime counters for observability dashboards."""
-    return {
-        "version": __version__,
-        "requests_total": _METRICS["requests_total"],
-        "events_parsed_total": _METRICS["events_parsed_total"],
-        "alerts_triggered_total": _METRICS["alerts_triggered_total"],
-        "ai_triage_calls_total": _METRICS["ai_triage_calls_total"],
-        "alerts_by_rule": dict(_METRICS["alerts_by_rule"]),
-    }
+    with _METRICS_LOCK:
+        return {
+            "version": __version__,
+            "requests_total": _METRICS["requests_total"],
+            "events_parsed_total": _METRICS["events_parsed_total"],
+            "alerts_triggered_total": _METRICS["alerts_triggered_total"],
+            "ai_triage_calls_total": _METRICS["ai_triage_calls_total"],
+            "alerts_by_rule": dict(_METRICS["alerts_by_rule"]),
+        }
 
 
 @app.get("/metrics/prometheus", response_class=PlainTextResponse)
@@ -167,11 +170,12 @@ def analyze(
     events = parse_lines(req.logs.splitlines(), source=req.source)
     alerts = detect_alerts(events, thresholds=thresholds)
 
-    _METRICS["requests_total"] += 1
-    _METRICS["events_parsed_total"] += len(events)
-    _METRICS["alerts_triggered_total"] += len(alerts)
-    for alert in alerts:
-        _METRICS["alerts_by_rule"][alert.rule_id] += 1
+    with _METRICS_LOCK:
+        _METRICS["requests_total"] += 1
+        _METRICS["events_parsed_total"] += len(events)
+        _METRICS["alerts_triggered_total"] += len(alerts)
+        for alert in alerts:
+            _METRICS["alerts_by_rule"][alert.rule_id] += 1
 
     response: dict[str, Any] = {
         "source": req.source,
@@ -183,7 +187,8 @@ def analyze(
     if req.use_ai and alerts:
         target_url = os.getenv("OLLAMA_URL", DEFAULT_OLLAMA_URL)
         target_model = req.ollama_model or DEFAULT_OLLAMA_MODEL
-        _METRICS["ai_triage_calls_total"] += 1
+        with _METRICS_LOCK:
+            _METRICS["ai_triage_calls_total"] += 1
         try:
             response["ai_summary"] = summarize_alerts(
                 alerts,
@@ -191,6 +196,6 @@ def analyze(
                 model=target_model,
             )
         except OllamaError as exc:
-            raise HTTPException(status_code=502, detail=str(exc)) from exc
+            raise HTTPException(status_code=502, detail="Local Ollama triage unavailable.") from exc
 
     return response
