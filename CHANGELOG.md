@@ -3,6 +3,8 @@
 ## Unreleased
 - Added GET /metrics/prometheus Prometheus plaintext exposition endpoint.
 - Added -o/--output CLI option to write reports cleanly to disk.
+- **Security:** Removed client-supplied ollama_url from POST /analyze (SSRF prevention), synchronized _METRICS with a thread lock, sanitized 502 responses, and added SHA-256 verification for CI Gitleaks downloads.
+- **Fixed:** Normalized bracketed IPv6 client_ip values in Caddy JSON logs and made GHCR semver tags immutable.
 
 ## v1.0.0 (2026-12-01)
 - Added BSD syslog, ISO-8601, Caddy, and AdGuard timestamp parsing with **sliding correlation time windows** (`--window-seconds` / `window_seconds`).
