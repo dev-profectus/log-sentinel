@@ -135,3 +135,18 @@ def test_cli_markdown_output_and_allowlist(tmp_path, capsys) -> None:
 
     rc_allow = main([str(sample), "--allowlist", "198.51.100.70", "--fail-on", "high"])
     assert rc_allow == 0
+
+def test_cli_writes_report_to_output_file(tmp_path: Path) -> None:
+    sample = tmp_path / "auth.log"
+    out_file = tmp_path / "reports" / "incident.md"
+    sample.write_text(
+        "\n".join(
+            f"Dec 01 12:00:0{i} srv sshd[5]: Failed password for root from 198.51.100.71 port 50{i}"
+            for i in range(5)
+        ),
+        encoding="utf-8",
+    )
+    rc = main([str(sample), "--format", "markdown", "--output", str(out_file), "--fail-on", "none"])
+    assert rc == 0
+    assert out_file.is_file()
+    assert "| `HIGH` | `LS001` |" in out_file.read_text(encoding="utf-8")

@@ -123,3 +123,10 @@ def test_analyze_respects_allowlist_and_window(monkeypatch) -> None:
     )
     assert resp.status_code == 200
     assert resp.json()["alerts_count"] == 0
+
+def test_prometheus_metrics_endpoint() -> None:
+    resp = client.get("/metrics/prometheus")
+    assert resp.status_code == 200
+    assert "text/plain" in resp.headers["content-type"]
+    assert "log_sentinel_requests_total" in resp.text
+    assert "log_sentinel_alerts_triggered_total" in resp.text

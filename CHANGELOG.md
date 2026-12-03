@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+- Added GET /metrics/prometheus Prometheus plaintext exposition endpoint.
+- Added -o/--output CLI option to write reports cleanly to disk.
+
 ## v1.0.0 (2026-12-01)
 - Added BSD syslog, ISO-8601, Caddy, and AdGuard timestamp parsing with **sliding correlation time windows** (`--window-seconds` / `window_seconds`).
 - Added **IP & CIDR allowlist** support (`--allowlist` / `allowlist`) and configurable `--ssh-threshold`.
