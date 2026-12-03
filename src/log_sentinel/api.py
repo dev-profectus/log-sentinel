@@ -85,7 +85,6 @@ class AnalyzeRequest(BaseModel):
     source: Literal["auto", "ssh", "ufw", "caddy", "adguard"] = "auto"
     logs: str = Field(..., min_length=1, max_length=500_000)
     use_ai: bool = False
-    ollama_url: str | None = None
     ollama_model: str | None = None
     allowlist: list[str] = Field(default_factory=list)
     window_seconds: int | None = Field(default=None, ge=1, le=86_400)
@@ -182,7 +181,7 @@ def analyze(
     }
 
     if req.use_ai and alerts:
-        target_url = req.ollama_url or DEFAULT_OLLAMA_URL
+        target_url = os.getenv("OLLAMA_URL", DEFAULT_OLLAMA_URL)
         target_model = req.ollama_model or DEFAULT_OLLAMA_MODEL
         _METRICS["ai_triage_calls_total"] += 1
         try:
