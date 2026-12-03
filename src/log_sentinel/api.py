@@ -8,6 +8,7 @@ from collections import Counter
 from typing import Annotated, Any, Literal
 
 from fastapi import FastAPI, Header, HTTPException
+from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field
 
 from log_sentinel import __version__
@@ -122,6 +123,34 @@ def metrics() -> dict[str, Any]:
         "ai_triage_calls_total": _METRICS["ai_triage_calls_total"],
         "alerts_by_rule": dict(_METRICS["alerts_by_rule"]),
     }
+
+
+@app.get("/metrics/prometheus", response_class=PlainTextResponse)
+def prometheus_metrics() -> PlainTextResponse:
+    """Expose Mini-SIEM counters in Prometheus plaintext exposition format."""
+    lines = [
+        "# HELP log_sentinel_requests_total Total /analyze API requests processed.",
+        "# TYPE log_sentinel_requests_total counter",
+        f"log_sentinel_requests_total {_METRICS['requests_total']}",
+        "# HELP log_sentinel_events_parsed_total Total log events parsed.",
+        "# TYPE log_sentinel_events_parsed_total counter",
+        f"log_sentinel_events_parsed_total {_METRICS['events_parsed_total']}",
+        "# HELP log_sentinel_alerts_triggered_total Total security alerts triggered.",
+        "# TYPE log_sentinel_alerts_triggered_total counter",
+        f"log_sentinel_alerts_triggered_total {_METRICS['alerts_triggered_total']}",
+        "# HELP log_sentinel_ai_triage_calls_total Total Ollama AI triage requests.",
+        "# TYPE log_sentinel_ai_triage_calls_total counter",
+        f"log_sentinel_ai_triage_calls_total {_METRICS['ai_triage_calls_total']}",
+        "# HELP log_sentinel_alerts_by_rule_total Alerts triggered grouped by rule_id.",
+        "# TYPE log_sentinel_alerts_by_rule_total counter",
+    ]
+    for rule_id, count in sorted(_METRICS["alerts_by_rule"].items()):
+        lines.append(f'log_sentinel_alerts_by_rule_total{{rule_id="{rule_id}"}} {count}')
+    lines.append("")
+    return PlainTextResponse(
+        "\n".join(lines),
+        media_type="text/plain; version=0.0.4; charset=utf-8",
+    )
 
 
 @app.post("/analyze")
