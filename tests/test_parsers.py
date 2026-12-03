@@ -56,3 +56,14 @@ def test_parse_caddy_and_adguard_json_lines() -> None:
     assert events[0].status == "403"
     assert events[1].source == "adguard"
     assert events[1].event_type == "dns_blocked"
+
+def test_parse_caddy_bracketed_ipv6_client_ip() -> None:
+    line = json.dumps(
+        {
+            "request": {"client_ip": "[2001:db8::1]:44321", "uri": "/vault"},
+            "status": 401,
+        }
+    )
+    events = parse_lines([line], source="caddy")
+    assert len(events) == 1
+    assert events[0].src_ip == "2001:db8::1"
