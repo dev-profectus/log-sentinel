@@ -3,6 +3,7 @@ name: CI & Security
 on:
   push:
     branches: ["main"]
+    tags: ["v*"]
   pull_request:
     branches: ["main"]
   workflow_dispatch:
@@ -94,14 +95,21 @@ jobs:
 
       - name: Build and smoke-test non-root Docker image
         run: |
-          docker build -t ghcr.io/${{ github.repository }}:1.0.0 -t ghcr.io/${{ github.repository }}:latest .
-          docker run --rm ghcr.io/${{ github.repository }}:latest log-sentinel --version
+          SHORT_SHA="${GITHUB_SHA::7}"
+          docker build -t "ghcr.io/${{ github.repository }}:sha-${SHORT_SHA}" -t "ghcr.io/${{ github.repository }}:latest" .
+          docker run --rm "ghcr.io/${{ github.repository }}:latest" log-sentinel --version
 
       - name: Push image to GitHub Container Registry
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          SHORT_SHA="${GITHUB_SHA::7}"
           echo "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          docker push ghcr.io/${{ github.repository }}:1.0.0
-          docker push ghcr.io/${{ github.repository }}:latest
+          docker push "ghcr.io/${{ github.repository }}:sha-${SHORT_SHA}"
+          docker push "ghcr.io/${{ github.repository }}:latest"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            SEMVER="${GITHUB_REF_NAME#v}"
+            docker tag "ghcr.io/${{ github.repository }}:latest" "ghcr.io/${{ github.repository }}:${SEMVER}"
+            docker push "ghcr.io/${{ github.repository }}:${SEMVER}"
+          fi
