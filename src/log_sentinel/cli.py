@@ -84,6 +84,13 @@ def build_parser() -> argparse.ArgumentParser:
         help="Output format: text, json, or markdown (default: text).",
     )
     parser.add_argument(
+        "-o",
+        "--output",
+        type=Path,
+        default=None,
+        help="Optional file path to write the rendered report instead of stdout.",
+    )
+    parser.add_argument(
         "--allowlist",
         default="",
         help="Comma-separated trusted IPs or CIDRs to ignore (e.g. 192.0.2.10,100.64.0.0/10).",
@@ -167,11 +174,17 @@ def main(argv: list[str] | None = None) -> int:
         payload = report.to_dict()
         if ai_summary:
             payload["ai_summary"] = ai_summary
-        print(json.dumps(payload, indent=2))
+        rendered = json.dumps(payload, indent=2)
     elif args.format == "markdown":
-        print(format_markdown_report(report, ai_summary=ai_summary))
+        rendered = format_markdown_report(report, ai_summary=ai_summary)
     else:
-        print(format_text_report(report, ai_summary=ai_summary))
+        rendered = format_text_report(report, ai_summary=ai_summary)
+
+    if args.output is not None:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(rendered + "\n", encoding="utf-8")
+    else:
+        print(rendered)
 
     if args.fail_on != "none":
         threshold = Severity(args.fail_on.upper())
