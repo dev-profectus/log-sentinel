@@ -55,6 +55,18 @@ def _extract_text_timestamp(line: str) -> float | None:
     return None
 
 
+def _normalize_client_ip(raw_ip: str) -> str:
+    """Strip port suffixes and IPv6 brackets from Caddy remote_ip/client_ip values."""
+    cleaned = raw_ip.strip()
+    if cleaned.startswith("["):
+        end = cleaned.find("]")
+        if end != -1:
+            return cleaned[1:end]
+    if cleaned.count(":") == 1:
+        return cleaned.split(":", 1)[0]
+    return cleaned
+
+
 def _extract_json_timestamp(obj: dict[str, Any]) -> float | None:
     """Extract numeric (Caddy ts) or ISO-8601 (AdGuard T) timestamps."""
     ts_val = obj.get("ts")
@@ -142,7 +154,7 @@ def parse_json_line(line: str, expected_source: str = "auto") -> LogEvent | None
     if expected_source in ("auto", "caddy") and isinstance(obj.get("request"), dict):
         req = obj["request"]
         raw_ip = str(req.get("client_ip") or req.get("remote_ip") or "").strip()
-        ip = raw_ip.split(":", 1)[0] if raw_ip.count(":") == 1 else raw_ip
+        ip = _normalize_client_ip(raw_ip)
         status = str(obj.get("status", ""))
         uri = str(req.get("uri", "/"))
         if ip and status:
