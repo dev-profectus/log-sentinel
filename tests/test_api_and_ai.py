@@ -130,3 +130,22 @@ def test_prometheus_metrics_endpoint() -> None:
     assert "text/plain" in resp.headers["content-type"]
     assert "log_sentinel_requests_total" in resp.text
     assert "log_sentinel_alerts_triggered_total" in resp.text
+
+def test_analyze_ignores_client_supplied_ollama_url_to_prevent_ssrf() -> None:
+    logs = "\n".join(
+        f"Nov 30 14:10:00 srv kernel: [UFW BLOCK] SRC=203.0.113.9 DST=192.0.2.1 PROTO=TCP DPT={p}"
+        for p in (22, 80, 443, 3306, 8080)
+    )
+    with patch("log_sentinel.api.summarize_alerts", return_value="Safe summary") as mock_ai:
+        resp = client.post(
+            "/analyze",
+            json={
+                "source": "ufw",
+                "logs": logs,
+                "use_ai": True,
+                "ollama_url": "http://169.254.169.254",
+            },
+        )
+    assert resp.status_code == 200
+    called_url = mock_ai.call_args.kwargs["ollama_url"]
+    assert "169.254.169.254" not in called_url
