@@ -150,3 +150,53 @@ def test_cli_writes_report_to_output_file(tmp_path: Path) -> None:
     assert rc == 0
     assert out_file.is_file()
     assert "| `HIGH` | `LS001` |" in out_file.read_text(encoding="utf-8")
+
+
+def test_ls002_requires_failures_before_accepted_within_window() -> None:
+    from log_sentinel.detector import DetectionThresholds
+
+    # Accepted BEFORE failures -> must NOT trigger LS002
+    inv_lines = [
+        "Dec 01 08:00:00 srv sshd[10]: Accepted publickey for ops from 198.51.100.12 port 40001",
+        "Dec 01 22:00:01 srv sshd[11]: Failed password for root from 198.51.100.12 port 40002",
+        "Dec 01 22:00:02 srv sshd[12]: Failed password for root from 198.51.100.12 port 40003",
+        "Dec 01 22:00:03 srv sshd[13]: Failed password for root from 198.51.100.12 port 40004",
+    ]
+    cfg = DetectionThresholds(window_seconds=300)
+    assert [a.rule_id for a in detect_alerts(parse_lines(inv_lines), thresholds=cfg)] == []
+
+    # Failures 5 hours before Accepted -> outside 300s window -> must NOT trigger LS002
+    far_lines = [
+        "Dec 01 01:00:01 srv sshd[11]: Failed password for root from 198.51.100.13 port 40001",
+        "Dec 01 01:00:02 srv sshd[12]: Failed password for root from 198.51.100.13 port 40002",
+        "Dec 01 01:00:03 srv sshd[13]: Failed password for root from 198.51.100.13 port 40003",
+        "Dec 01 06:00:00 srv sshd[14]: Accepted publickey for root from 198.51.100.13 port 40004",
+    ]
+    assert [a.rule_id for a in detect_alerts(parse_lines(far_lines), thresholds=cfg)] == []
+
+
+def test_ls003_not_masked_by_single_port_spam_and_untimed_does_not_bypass_window() -> None:
+    from log_sentinel.detector import DetectionThresholds
+
+    # 20 hits on port 443 at 10:00, then real 5-port scan at 10:30
+    lines = [
+        f"Dec 01 10:00:{i:02d} srv kernel: [UFW BLOCK] "
+        "SRC=203.0.113.99 DST=192.0.2.1 PROTO=TCP DPT=443"
+        for i in range(20)
+    ]
+    lines.extend(
+        f"Dec 01 10:30:0{idx} srv kernel: [UFW BLOCK] "
+        f"SRC=203.0.113.99 DST=192.0.2.1 PROTO=TCP DPT={p}"
+        for idx, p in enumerate((22, 80, 443, 3306, 8080))
+    )
+    cfg = DetectionThresholds(window_seconds=300)
+    alerts = detect_alerts(parse_lines(lines, source="ufw"), thresholds=cfg)
+    assert [a.rule_id for a in alerts] == ["LS003"]
+
+    # 5 spread-out SSH failures + 1 untimed line must NOT bypass window_seconds
+    mixed = [
+        f"Dec 01 0{i}:00:00 srv sshd[9]: Failed password for root from 203.0.113.66 port 400{i}"
+        for i in range(1, 6)
+    ]
+    mixed.append("srv sshd[9]: Failed password for root from 203.0.113.66 port 4009")
+    assert detect_alerts(parse_lines(mixed, source="ssh"), thresholds=cfg) == []

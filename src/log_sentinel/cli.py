@@ -9,10 +9,14 @@ import sys
 from pathlib import Path
 
 from log_sentinel import __version__
-from log_sentinel.detector import DetectionThresholds, detect_alerts
+from log_sentinel.detector import DetectionThresholds, detect_alerts, validate_allowlist
 from log_sentinel.models import AnalysisReport, Severity
 from log_sentinel.ollama_client import OllamaError, summarize_alerts
 from log_sentinel.parsers import parse_log_file
+
+
+def _md_escape(text: str) -> str:
+    return text.replace("|", "\\|").replace("\r", " ").replace("\n", " ")
 
 
 def format_text_report(report: AnalysisReport, ai_summary: str | None = None) -> str:
@@ -42,7 +46,7 @@ def format_text_report(report: AnalysisReport, ai_summary: str | None = None) ->
 def format_markdown_report(report: AnalysisReport, ai_summary: str | None = None) -> str:
     """Render GitHub-Flavored Markdown table for incident tickets and CI summaries."""
     lines = [
-        f"## log-sentinel Report: `{report.target}`",
+        f"## log-sentinel Report: `{_md_escape(report.target)}`",
         "",
         f"Events parsed: **{report.events_parsed}** | Alerts: **{len(report.alerts)}**",
         "",
@@ -56,7 +60,8 @@ def format_markdown_report(report: AnalysisReport, ai_summary: str | None = None
     for a in report.alerts:
         lines.append(
             f"| `{a.severity.value}` | `{a.rule_id}` | `{a.source}` | "
-            f"`{a.src_ip}` | {a.evidence_count} | {a.mitre_technique} | {a.nis2_reference} |"
+            f"`{_md_escape(a.src_ip)}` | {a.evidence_count} | "
+            f"{_md_escape(a.mitre_technique)} | {_md_escape(a.nis2_reference)} |"
         )
 
     if ai_summary:
@@ -143,8 +148,20 @@ def main(argv: list[str] | None = None) -> int:
     if not args.target.is_file():
         print(f"Error: Log file not found: {args.target}", file=sys.stderr)
         return 2
+    if args.window_seconds is not None and args.window_seconds < 1:
+        print("Error: --window-seconds must be >= 1", file=sys.stderr)
+        return 2
+    if args.ssh_threshold < 1:
+        print("Error: --ssh-threshold must be >= 1", file=sys.stderr)
+        return 2
 
-    allow_tuple = tuple(i.strip() for i in args.allowlist.split(",") if i.strip())
+    raw_allow = [i.strip() for i in args.allowlist.split(",") if i.strip()]
+    try:
+        allow_tuple = tuple(validate_allowlist(raw_allow))
+    except ValueError as exc:
+        print(f"Error: Invalid --allowlist entry: {exc}", file=sys.stderr)
+        return 2
+
     thresholds = DetectionThresholds(
         ssh_fail_threshold=args.ssh_threshold,
         window_seconds=args.window_seconds,

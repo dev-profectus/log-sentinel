@@ -10,10 +10,10 @@ from typing import Annotated, Any, Literal
 
 from fastapi import FastAPI, Header, HTTPException
 from fastapi.responses import PlainTextResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from log_sentinel import __version__
-from log_sentinel.detector import DetectionThresholds, detect_alerts
+from log_sentinel.detector import DetectionThresholds, detect_alerts, validate_allowlist
 from log_sentinel.ollama_client import OllamaError, summarize_alerts
 from log_sentinel.parsers import parse_lines
 
@@ -87,9 +87,14 @@ class AnalyzeRequest(BaseModel):
     source: Literal["auto", "ssh", "ufw", "caddy", "adguard"] = "auto"
     logs: str = Field(..., min_length=1, max_length=500_000)
     use_ai: bool = False
-    ollama_model: str | None = None
-    allowlist: list[str] = Field(default_factory=list)
+    ollama_model: str | None = Field(default=None, max_length=64)
+    allowlist: list[str] = Field(default_factory=list, max_length=256)
     window_seconds: int | None = Field(default=None, ge=1, le=86_400)
+
+    @field_validator("allowlist")
+    @classmethod
+    def _validate_allowlist_cidrs(cls, values: list[str]) -> list[str]:
+        return validate_allowlist(values)
 
 
 def _check_api_key(provided: str | None) -> None:
@@ -99,6 +104,17 @@ def _check_api_key(provided: str | None) -> None:
         return
     if not provided or not hmac.compare_digest(provided, expected):
         raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key.")
+
+
+def _resolve_ollama_model(requested: str | None) -> str:
+    default_model = os.getenv("OLLAMA_MODEL", DEFAULT_OLLAMA_MODEL).strip() or DEFAULT_OLLAMA_MODEL
+    if not requested:
+        return default_model
+    raw_allowed = os.getenv("LOG_SENTINEL_ALLOWED_MODELS", "").strip()
+    allowed = {m.strip() for m in raw_allowed.split(",") if m.strip()} or {default_model}
+    if requested not in allowed:
+        raise HTTPException(status_code=400, detail="Requested ollama_model is not allowed.")
+    return requested
 
 
 @app.get("/health")
@@ -130,23 +146,30 @@ def metrics() -> dict[str, Any]:
 @app.get("/metrics/prometheus", response_class=PlainTextResponse)
 def prometheus_metrics() -> PlainTextResponse:
     """Expose Mini-SIEM counters in Prometheus plaintext exposition format."""
+    with _METRICS_LOCK:
+        req_total = _METRICS["requests_total"]
+        ev_total = _METRICS["events_parsed_total"]
+        al_total = _METRICS["alerts_triggered_total"]
+        ai_total = _METRICS["ai_triage_calls_total"]
+        by_rule = sorted(_METRICS["alerts_by_rule"].items())
+
     lines = [
         "# HELP log_sentinel_requests_total Total /analyze API requests processed.",
         "# TYPE log_sentinel_requests_total counter",
-        f"log_sentinel_requests_total {_METRICS['requests_total']}",
+        f"log_sentinel_requests_total {req_total}",
         "# HELP log_sentinel_events_parsed_total Total log events parsed.",
         "# TYPE log_sentinel_events_parsed_total counter",
-        f"log_sentinel_events_parsed_total {_METRICS['events_parsed_total']}",
+        f"log_sentinel_events_parsed_total {ev_total}",
         "# HELP log_sentinel_alerts_triggered_total Total security alerts triggered.",
         "# TYPE log_sentinel_alerts_triggered_total counter",
-        f"log_sentinel_alerts_triggered_total {_METRICS['alerts_triggered_total']}",
+        f"log_sentinel_alerts_triggered_total {al_total}",
         "# HELP log_sentinel_ai_triage_calls_total Total Ollama AI triage requests.",
         "# TYPE log_sentinel_ai_triage_calls_total counter",
-        f"log_sentinel_ai_triage_calls_total {_METRICS['ai_triage_calls_total']}",
+        f"log_sentinel_ai_triage_calls_total {ai_total}",
         "# HELP log_sentinel_alerts_by_rule_total Alerts triggered grouped by rule_id.",
         "# TYPE log_sentinel_alerts_by_rule_total counter",
     ]
-    for rule_id, count in sorted(_METRICS["alerts_by_rule"].items()):
+    for rule_id, count in by_rule:
         lines.append(f'log_sentinel_alerts_by_rule_total{{rule_id="{rule_id}"}} {count}')
     lines.append("")
     return PlainTextResponse(
@@ -186,7 +209,7 @@ def analyze(
 
     if req.use_ai and alerts:
         target_url = os.getenv("OLLAMA_URL", DEFAULT_OLLAMA_URL)
-        target_model = req.ollama_model or DEFAULT_OLLAMA_MODEL
+        target_model = _resolve_ollama_model(req.ollama_model)
         with _METRICS_LOCK:
             _METRICS["ai_triage_calls_total"] += 1
         try:

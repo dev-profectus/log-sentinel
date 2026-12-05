@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import ipaddress
-from collections import defaultdict
+from collections import Counter, defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from log_sentinel.models import SEVERITY_RANK, Alert, LogEvent, Severity
@@ -23,6 +24,18 @@ class DetectionThresholds:
     sudo_fail_threshold: int = 2
     window_seconds: int | None = None
     allowlist: tuple[str, ...] = ()
+
+
+def validate_allowlist(entries: Iterable[str]) -> list[str]:
+    """Validate IP/CIDR allowlist entries, raising ValueError on invalid syntax."""
+    normalized: list[str] = []
+    for item in entries:
+        cleaned = item.strip()
+        if not cleaned:
+            continue
+        net = ipaddress.ip_network(cleaned, strict=False)
+        normalized.append(str(net))
+    return normalized
 
 
 def _compile_allowlist(entries: tuple[str, ...]) -> list[IPNetwork]:
@@ -53,7 +66,7 @@ def _densest_window(events: list[LogEvent], window_seconds: int | None) -> list[
     if window_seconds is None or len(events) <= 1:
         return events
     timed = [e for e in events if e.timestamp is not None]
-    if len(timed) != len(events):
+    if not timed:
         return events
 
     ordered = sorted(timed, key=lambda e: float(e.timestamp or 0.0))
@@ -69,6 +82,71 @@ def _densest_window(events: list[LogEvent], window_seconds: int | None) -> list[
     return ordered[best_start : best_end + 1]
 
 
+def _densest_distinct_target_window(
+    events: list[LogEvent],
+    window_seconds: int | None,
+) -> list[LogEvent]:
+    """Return the window_seconds slice maximizing distinct target values (e.g. UFW ports)."""
+    if window_seconds is None or len(events) <= 1:
+        return events
+    timed = [e for e in events if e.timestamp is not None]
+    if not timed:
+        return events
+
+    ordered = sorted(timed, key=lambda e: float(e.timestamp or 0.0))
+    counts: Counter[str] = Counter()
+    best_start = 0
+    best_end = 0
+    best_distinct = 0
+    left = 0
+    for right, ev in enumerate(ordered):
+        counts[ev.target] += 1
+        r_ts = float(ev.timestamp or 0.0)
+        while r_ts - float(ordered[left].timestamp or 0.0) > window_seconds:
+            l_target = ordered[left].target
+            counts[l_target] -= 1
+            if counts[l_target] == 0:
+                del counts[l_target]
+            left += 1
+        distinct = len(counts)
+        if distinct > best_distinct or (
+            distinct == best_distinct and (right - left) > (best_end - best_start)
+        ):
+            best_distinct = distinct
+            best_start, best_end = left, right
+    return ordered[best_start : best_end + 1]
+
+
+def _correlated_prior_failures(
+    fails: list[tuple[int, LogEvent]],
+    accepts: list[tuple[int, LogEvent]],
+    window_seconds: int | None,
+) -> int:
+    """Count maximum SSH failures occurring BEFORE an Accepted login (within window_seconds)."""
+    if not fails or not accepts:
+        return 0
+
+    has_timed_fails = any(f_ev.timestamp is not None for _, f_ev in fails)
+    best = 0
+    for acc_idx, acc_ev in accepts:
+        if acc_ev.timestamp is not None and has_timed_fails:
+            prior = [
+                f_ev
+                for _, f_ev in fails
+                if f_ev.timestamp is not None
+                and f_ev.timestamp <= acc_ev.timestamp
+                and (
+                    window_seconds is None
+                    or (acc_ev.timestamp - f_ev.timestamp) <= window_seconds
+                )
+            ]
+            best = max(best, len(prior))
+            continue
+        prior_by_order = [f_ev for f_idx, f_ev in fails if f_idx < acc_idx]
+        best = max(best, len(prior_by_order))
+    return best
+
+
 def detect_alerts(
     events: list[LogEvent],
     thresholds: DetectionThresholds | None = None,
@@ -78,20 +156,20 @@ def detect_alerts(
     allow_nets = _compile_allowlist(cfg.allowlist)
     alerts: list[Alert] = []
 
-    ssh_fails: dict[str, list[LogEvent]] = defaultdict(list)
-    ssh_accepts: dict[str, list[LogEvent]] = defaultdict(list)
+    ssh_fails: dict[str, list[tuple[int, LogEvent]]] = defaultdict(list)
+    ssh_accepts: dict[str, list[tuple[int, LogEvent]]] = defaultdict(list)
     ufw_blocks: dict[str, list[LogEvent]] = defaultdict(list)
     http_errors: dict[str, list[LogEvent]] = defaultdict(list)
     dns_blocks: dict[str, list[LogEvent]] = defaultdict(list)
     sudo_fails: dict[str, list[LogEvent]] = defaultdict(list)
 
-    for ev in events:
+    for idx, ev in enumerate(events):
         if _is_allowlisted(ev.src_ip, allow_nets):
             continue
         if ev.event_type == "ssh_failed":
-            ssh_fails[ev.src_ip].append(ev)
+            ssh_fails[ev.src_ip].append((idx, ev))
         elif ev.event_type == "ssh_accepted":
-            ssh_accepts[ev.src_ip].append(ev)
+            ssh_accepts[ev.src_ip].append((idx, ev))
         elif ev.event_type == "ufw_block":
             ufw_blocks[ev.src_ip].append(ev)
         elif ev.event_type == "http_request" and ev.status in ("401", "403", "404"):
@@ -102,8 +180,8 @@ def detect_alerts(
             sudo_fails[ev.target].append(ev)
 
     # LS001: SSH brute-force / credential stuffing
-    for ip, fails in ssh_fails.items():
-        burst = _densest_window(fails, cfg.window_seconds)
+    for ip, indexed_fails in ssh_fails.items():
+        burst = _densest_window([ev for _, ev in indexed_fails], cfg.window_seconds)
         if len(burst) >= cfg.ssh_fail_threshold:
             users = sorted({e.target for e in burst})
             alerts.append(
@@ -122,11 +200,14 @@ def detect_alerts(
             )
 
     # LS002: Possible SSH compromise (repeated failures followed by Accepted)
-    for ip, accepts in ssh_accepts.items():
-        fail_burst = _densest_window(ssh_fails.get(ip, []), cfg.window_seconds)
-        fail_count = len(fail_burst)
+    for ip, indexed_accepts in ssh_accepts.items():
+        fail_count = _correlated_prior_failures(
+            ssh_fails.get(ip, []),
+            indexed_accepts,
+            cfg.window_seconds,
+        )
         if fail_count >= cfg.ssh_compromise_min_fails:
-            users = sorted({e.target for e in accepts})
+            users = sorted({ev.target for _, ev in indexed_accepts})
             alerts.append(
                 Alert(
                     rule_id="LS002",
@@ -134,7 +215,7 @@ def detect_alerts(
                     source="ssh",
                     title="Possible SSH compromise after repeated failures",
                     src_ip=ip,
-                    evidence_count=fail_count + len(accepts),
+                    evidence_count=fail_count + len(indexed_accepts),
                     detail=f"Accepted login ({', '.join(users)}) after {fail_count} failures.",
                     mitre_technique="T1078 (Valid Accounts)",
                     nis2_reference="NIS2 Art. 23 - Early warning (24h)",
@@ -144,7 +225,7 @@ def detect_alerts(
 
     # LS003: UFW multi-port reconnaissance / port scan
     for ip, blocks in ufw_blocks.items():
-        burst = _densest_window(blocks, cfg.window_seconds)
+        burst = _densest_distinct_target_window(blocks, cfg.window_seconds)
         ports = {e.target for e in burst}
         if len(ports) >= cfg.ufw_port_scan_threshold:
             sample = ", ".join(sorted(ports)[:6])

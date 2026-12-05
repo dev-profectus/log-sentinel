@@ -4,36 +4,64 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import UTC, datetime
+from collections.abc import Iterable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 from log_sentinel.models import LogEvent
 
+MAX_LINE_LEN = 4096
+MAX_FIELD_LEN = 120
+
+_MONTHS: dict[str, int] = {
+    "Jan": 1,
+    "Feb": 2,
+    "Mar": 3,
+    "Apr": 4,
+    "May": 5,
+    "Jun": 6,
+    "Jul": 7,
+    "Aug": 8,
+    "Sep": 9,
+    "Oct": 10,
+    "Nov": 11,
+    "Dec": 12,
+}
+
 SYSLOG_TS_RE = re.compile(
-    r"^(?P<mon>[A-Z][a-z]{2})\s+(?P<day>\d{1,2})\s+(?P<hms>\d{2}:\d{2}:\d{2})"
+    r"^(?P<mon>[A-Z][a-z]{2})\s+(?P<day>\d{1,2})\s+(?P<h>\d{2}):(?P<m>\d{2}):(?P<s>\d{2})"
 )
 ISO_TS_RE = re.compile(
     r"^(?P<iso>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)"
 )
 
 SSH_FAIL_RE = re.compile(
-    r"Failed (?:password|publickey) for (?:invalid user )?(?P<user>\S+) from (?P<ip>[0-9a-fA-F:.]+)"
+    r"sshd(?:\[\d+\])?:\s+(?:"
+    r"Failed (?:password|publickey|keyboard-interactive(?:/pam)?|none) "
+    r"for (?:invalid user )?(?P<user>\S+) from (?P<ip>[0-9a-fA-F:.]+)"
+    r"|Invalid user (?P<inv_user>\S+) from (?P<inv_ip>[0-9a-fA-F:.]+))"
 )
 SSH_ACCEPT_RE = re.compile(
-    r"Accepted (?:password|publickey) for (?P<user>\S+) from (?P<ip>[0-9a-fA-F:.]+)"
+    r"sshd(?:\[\d+\])?:\s+Accepted (?:password|publickey|keyboard-interactive(?:/pam)?) "
+    r"for (?P<user>\S+) from (?P<ip>[0-9a-fA-F:.]+)"
 )
-SUDO_FAIL_RE = re.compile(
-    r"sudo:.*?(?:\b(?P<user>\S+)\s*:\s*(?:user NOT in sudoers|\d+ incorrect password attempts))"
-    r"|pam_unix\(sudo:auth\): authentication failure;.*?user=(?P<pam_user>\S+)"
+SUDO_USER_RE = re.compile(
+    r"sudo:\s*(?P<user>\S+)\s*:\s*(?:user NOT in sudoers|\d+ incorrect password attempts)"
 )
-UFW_BLOCK_RE = re.compile(
-    r"\[UFW BLOCK\].*?\bSRC=(?P<src>\S+).*?\bDST=(?P<dst>\S+).*?\bPROTO=(?P<proto>\S+)"
-    r"(?:.*?\bDPT=(?P<dpt>\d+))?"
-)
+PAM_SUDO_RE = re.compile(r"pam_unix\(sudo:auth\): authentication failure;")
+PAM_RUSER_RE = re.compile(r"\bruser=(\S+)")
+PAM_USER_RE = re.compile(r"\buser=(\S+)")
+UFW_KV_RE = re.compile(r"\b(SRC|DST|PROTO|DPT)=(\S+)")
 
 
-def _extract_text_timestamp(line: str) -> float | None:
+def _clean_field(value: str, max_len: int = MAX_FIELD_LEN) -> str:
+    """Strip control characters and bound untrusted log field lengths."""
+    cleaned = "".join(ch if (32 <= ord(ch) < 127 or ord(ch) >= 160) else " " for ch in value)
+    return " ".join(cleaned.split())[:max_len]
+
+
+def _extract_text_timestamp(line: str, *, now_utc: datetime | None = None) -> float | None:
     """Parse ISO-8601 or BSD syslog timestamps into UTC epoch seconds."""
     stripped = line.lstrip()
     if m := ISO_TS_RE.match(stripped):
@@ -45,13 +73,27 @@ def _extract_text_timestamp(line: str) -> float | None:
         except ValueError:
             return None
     if m := SYSLOG_TS_RE.match(stripped):
-        year = datetime.now(UTC).year
-        raw_ts = f"{year} {m.group('mon')} {int(m.group('day')):02d} {m.group('hms')}"
-        try:
-            dt = datetime.strptime(raw_ts, "%Y %b %d %H:%M:%S").replace(tzinfo=UTC)
-            return dt.timestamp()
-        except ValueError:
+        month = _MONTHS.get(m.group("mon"))
+        if month is None:
             return None
+        ref_now = now_utc or datetime.now(UTC)
+        year = ref_now.year
+        day = int(m.group("day"))
+        hh, mm, ss = int(m.group("h")), int(m.group("m")), int(m.group("s"))
+        try:
+            dt = datetime(year, month, day, hh, mm, ss, tzinfo=UTC)
+        except ValueError:
+            # Handle Feb 29 from previous leap year when parsed in a non-leap year
+            try:
+                dt = datetime(year - 1, month, day, hh, mm, ss, tzinfo=UTC)
+            except ValueError:
+                return None
+        if dt > ref_now + timedelta(days=1):
+            try:
+                dt = dt.replace(year=dt.year - 1)
+            except ValueError:
+                return None
+        return dt.timestamp()
     return None
 
 
@@ -86,61 +128,87 @@ def _extract_json_timestamp(obj: dict[str, Any]) -> float | None:
 
 def parse_ssh_line(line: str) -> LogEvent | None:
     """Parse an OpenSSH or PAM sudo auth.log line."""
-    ts = _extract_text_timestamp(line)
-    if match := SSH_FAIL_RE.search(line):
+    bounded = line[:MAX_LINE_LEN]
+    ts = _extract_text_timestamp(bounded)
+    if match := SSH_FAIL_RE.search(bounded):
+        user = match.group("user") or match.group("inv_user") or "unknown"
+        ip = match.group("ip") or match.group("inv_ip") or ""
         return LogEvent(
             source="ssh",
             event_type="ssh_failed",
-            src_ip=match.group("ip"),
-            target=match.group("user"),
+            src_ip=_clean_field(ip, 64),
+            target=_clean_field(user),
             status="failed",
-            raw=line.strip(),
+            raw=bounded.strip(),
             timestamp=ts,
         )
-    if match := SSH_ACCEPT_RE.search(line):
+    if match := SSH_ACCEPT_RE.search(bounded):
         return LogEvent(
             source="ssh",
             event_type="ssh_accepted",
-            src_ip=match.group("ip"),
-            target=match.group("user"),
+            src_ip=_clean_field(match.group("ip"), 64),
+            target=_clean_field(match.group("user")),
             status="accepted",
-            raw=line.strip(),
+            raw=bounded.strip(),
             timestamp=ts,
         )
-    if match := SUDO_FAIL_RE.search(line):
-        user = match.group("user") or match.group("pam_user") or "unknown"
+    if match := SUDO_USER_RE.search(bounded):
         return LogEvent(
             source="ssh",
             event_type="sudo_failed",
             src_ip="local",
-            target=user,
+            target=_clean_field(match.group("user")),
             status="failed",
-            raw=line.strip(),
+            raw=bounded.strip(),
+            timestamp=ts,
+        )
+    if PAM_SUDO_RE.search(bounded):
+        ruser_m = PAM_RUSER_RE.search(bounded)
+        user_m = PAM_USER_RE.search(bounded)
+        caller = (ruser_m.group(1) if ruser_m else None) or (
+            user_m.group(1) if user_m else "unknown"
+        )
+        return LogEvent(
+            source="ssh",
+            event_type="sudo_failed",
+            src_ip="local",
+            target=_clean_field(caller),
+            status="failed",
+            raw=bounded.strip(),
             timestamp=ts,
         )
     return None
 
 
 def parse_ufw_line(line: str) -> LogEvent | None:
-    """Parse a Linux UFW firewall kernel log line."""
-    if match := UFW_BLOCK_RE.search(line):
-        port = match.group("dpt") or "0"
-        return LogEvent(
-            source="ufw",
-            event_type="ufw_block",
-            src_ip=match.group("src"),
-            target=f"{match.group('proto')}/{port}",
-            status="blocked",
-            raw=line.strip(),
-            timestamp=_extract_text_timestamp(line),
-        )
-    return None
+    """Parse a Linux UFW firewall kernel log line in guaranteed O(N) time."""
+    if "[UFW BLOCK]" not in line:
+        return None
+    bounded = line[:MAX_LINE_LEN]
+    idx = bounded.find("[UFW BLOCK]")
+    fields = dict(UFW_KV_RE.findall(bounded[idx:]))
+    src = fields.get("SRC")
+    dst = fields.get("DST")
+    proto = fields.get("PROTO")
+    if not (src and dst and proto):
+        return None
+    raw_dpt = fields.get("DPT", "0")
+    port = raw_dpt if raw_dpt.isdigit() else "0"
+    return LogEvent(
+        source="ufw",
+        event_type="ufw_block",
+        src_ip=_clean_field(src, 64),
+        target=f"{_clean_field(proto, 16)}/{port}",
+        status="blocked",
+        raw=bounded.strip(),
+        timestamp=_extract_text_timestamp(bounded),
+    )
 
 
 def parse_json_line(line: str, expected_source: str = "auto") -> LogEvent | None:
     """Parse Caddy JSON access logs or AdGuard Home JSONL query logs."""
     stripped = line.strip()
-    if not stripped.startswith("{"):
+    if not stripped.startswith("{") or len(stripped) > MAX_LINE_LEN * 4:
         return None
     try:
         obj = json.loads(stripped)
@@ -155,36 +223,39 @@ def parse_json_line(line: str, expected_source: str = "auto") -> LogEvent | None
         req = obj["request"]
         raw_ip = str(req.get("client_ip") or req.get("remote_ip") or "").strip()
         ip = _normalize_client_ip(raw_ip)
-        status = str(obj.get("status", ""))
-        uri = str(req.get("uri", "/"))
+        status = str(obj.get("status", "")).strip()
+        uri = _clean_field(str(req.get("uri", "/")))
         if ip and status:
             return LogEvent(
                 source="caddy",
                 event_type="http_request",
-                src_ip=ip,
+                src_ip=_clean_field(ip, 64),
                 target=uri,
-                status=status,
-                raw=stripped,
+                status=_clean_field(status, 16),
+                raw=stripped[:MAX_LINE_LEN],
                 timestamp=ts,
             )
 
     if expected_source in ("auto", "adguard") and "IP" in obj and "QH" in obj:
+        ip = _clean_field(str(obj.get("IP", "")), 64)
+        if not ip:
+            return None
         result = obj.get("Result")
         is_filtered = isinstance(result, dict) and bool(result.get("IsFiltered", False))
         return LogEvent(
             source="adguard",
             event_type="dns_blocked" if is_filtered else "dns_allowed",
-            src_ip=str(obj.get("IP", "")).strip(),
-            target=str(obj.get("QH", "")).strip(),
+            src_ip=ip,
+            target=_clean_field(str(obj.get("QH", ""))),
             status="blocked" if is_filtered else "allowed",
-            raw=stripped,
+            raw=stripped[:MAX_LINE_LEN],
             timestamp=ts,
         )
 
     return None
 
 
-def parse_lines(lines: list[str], source: str = "auto") -> list[LogEvent]:
+def parse_lines(lines: Iterable[str], source: str = "auto") -> list[LogEvent]:
     """Parse raw log lines for a given source (or auto-detect per line)."""
     events: list[LogEvent] = []
     for line in lines:
@@ -207,6 +278,6 @@ def parse_lines(lines: list[str], source: str = "auto") -> list[LogEvent]:
 
 
 def parse_log_file(path: Path, source: str = "auto") -> list[LogEvent]:
-    """Read a UTF-8 log file and return normalized LogEvent entries."""
-    lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-    return parse_lines(lines, source=source)
+    """Stream a UTF-8 log file line-by-line and return normalized LogEvent entries."""
+    with path.open("r", encoding="utf-8", errors="replace") as fh:
+        return parse_lines(fh, source=source)
