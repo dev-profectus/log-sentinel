@@ -1,10 +1,10 @@
 # Changelog
 
-## Unreleased
-- Added GET /metrics/prometheus Prometheus plaintext exposition endpoint.
-- Added -o/--output CLI option to write reports cleanly to disk.
-- **Security:** Removed client-supplied ollama_url from POST /analyze (SSRF prevention), synchronized _METRICS with a thread lock, sanitized 502 responses, and added SHA-256 verification for CI Gitleaks downloads.
-- **Fixed:** Normalized bracketed IPv6 client_ip values in Caddy JSON logs and made GHCR semver tags immutable.
+## v1.1.0 (2026-12-04)
+- **Security (P0):** Eliminated quadratic ReDoS in UFW parser via linear `KEY=VAL` extraction and per-line length bounds.
+- **Security:** Hardened Ollama triage against prompt injection (`/api/chat` role separation, `<alerts_json>` delimiters, control-char sanitization), restricted client `ollama_model` override to server allowlist, validated `allowlist` CIDRs (`422` in API / exit `2` in CLI), removed client-supplied `ollama_url` (SSRF prevention), synchronized `_METRICS` with a thread lock, sanitized 502 responses, and added SHA-256 verification for CI Gitleaks downloads.
+- **Fixed:** `LS002` now requires failed attempts chronologically before `Accepted` within `window_seconds`; `_densest_window` no longer disables windowing on a single untimed line; `LS003` maximizes distinct ports per window; BSD syslog parsing is locale-independent with Dec→Jan year rollover; `pam_unix(sudo:auth)` extracts `ruser=`; `SSH_FAIL_RE` anchors to `sshd` and detects `Invalid user`; `/metrics/prometheus` reads under `_METRICS_LOCK`; normalized bracketed IPv6 `client_ip` in Caddy JSON logs; CLI streams log files and escapes Markdown cells.
+- **Added:** `GET /metrics/prometheus` Prometheus plaintext exposition endpoint, `-o`/`--output` CLI flag, `Dockerfile` `HEALTHCHECK`, live FastAPI `/health` container smoke-test in CI, and immutable GHCR semver tags.
 
 ## v1.0.0 (2026-12-01)
 - Added BSD syslog, ISO-8601, Caddy, and AdGuard timestamp parsing with **sliding correlation time windows** (`--window-seconds` / `window_seconds`).
