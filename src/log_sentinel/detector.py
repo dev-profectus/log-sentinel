@@ -6,6 +6,7 @@ import ipaddress
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
+from urllib.parse import unquote
 
 from log_sentinel.models import SEVERITY_RANK, Alert, LogEvent, Severity
 
@@ -22,6 +23,7 @@ class DetectionThresholds:
     http_error_burst_threshold: int = 8
     dns_block_spike_threshold: int = 10
     sudo_fail_threshold: int = 2
+    http_sensitive_path_threshold: int = 3
     window_seconds: int | None = None
     allowlist: tuple[str, ...] = ()
 
@@ -59,6 +61,29 @@ def _is_allowlisted(ip_str: str, networks: list[IPNetwork]) -> bool:
     except ValueError:
         return False
     return any(addr in net for net in networks)
+
+
+def sensitive_path_probe(uri: str) -> str | None:
+    """Return the canonical sensitive path probed by a request URI, or None (LS007).
+
+    Matching is per path segment after stripping the query string, decoding one level of
+    percent-encoding and lower-casing, so '/%2Eenv' or '/APP/.git/HEAD' are caught while
+    look-alikes such as '/environment' or '/docs/actuators' are not.
+    """
+    path = unquote(uri.split("?", 1)[0].split("#", 1)[0]).replace("\\", "/").lower()
+    segments = [s for s in path.split("/") if s]
+    for idx, seg in enumerate(segments):
+        if seg == ".env" or seg.startswith(".env."):
+            return "/.env"
+        if seg == ".git":
+            return "/.git/"
+        if seg in ("wp-login.php", "xmlrpc.php", "actuator", "server-status"):
+            return f"/{seg}"
+        if seg.startswith("phpmyadmin"):
+            return "/phpmyadmin"
+        if seg == ".aws" and idx + 1 < len(segments) and segments[idx + 1] == "credentials":
+            return "/.aws/credentials"
+    return None
 
 
 def _densest_window(events: list[LogEvent], window_seconds: int | None) -> list[LogEvent]:
@@ -151,7 +176,7 @@ def detect_alerts(
     events: list[LogEvent],
     thresholds: DetectionThresholds | None = None,
 ) -> list[Alert]:
-    """Run deterministic security rules LS001-LS006 against parsed log events."""
+    """Run deterministic security rules LS001-LS007 against parsed log events."""
     cfg = thresholds or DetectionThresholds()
     allow_nets = _compile_allowlist(cfg.allowlist)
     alerts: list[Alert] = []
@@ -162,6 +187,7 @@ def detect_alerts(
     http_errors: dict[str, list[LogEvent]] = defaultdict(list)
     dns_blocks: dict[str, list[LogEvent]] = defaultdict(list)
     sudo_fails: dict[str, list[LogEvent]] = defaultdict(list)
+    path_probes: dict[str, list[tuple[str, LogEvent]]] = defaultdict(list)
 
     for idx, ev in enumerate(events):
         if _is_allowlisted(ev.src_ip, allow_nets):
@@ -172,8 +198,12 @@ def detect_alerts(
             ssh_accepts[ev.src_ip].append((idx, ev))
         elif ev.event_type == "ufw_block":
             ufw_blocks[ev.src_ip].append(ev)
-        elif ev.event_type == "http_request" and ev.status in ("401", "403", "404"):
-            http_errors[ev.src_ip].append(ev)
+        elif ev.event_type == "http_request":
+            if ev.status in ("401", "403", "404"):
+                http_errors[ev.src_ip].append(ev)
+            # Any status counts: a 200 on /.env is worse than a 404.
+            if (probed := sensitive_path_probe(ev.target)) is not None:
+                path_probes[ev.src_ip].append((probed, ev))
         elif ev.event_type == "dns_blocked":
             dns_blocks[ev.src_ip].append(ev)
         elif ev.event_type == "sudo_failed":
@@ -300,6 +330,27 @@ def detect_alerts(
                     mitre_technique="T1548.003 (Sudo and Sudo Caching)",
                     nis2_reference="NIS2 Art. 21(2)(i) - Access control policies",
                     recommended_action=f"Audit sudoers privileges and sessions for '{user}'.",
+                )
+            )
+
+    # LS007: Caddy probing of sensitive paths (secrets, VCS, admin panels)
+    for ip, probes in path_probes.items():
+        burst = _densest_window([ev for _, ev in probes], cfg.window_seconds)
+        if len(burst) >= cfg.http_sensitive_path_threshold:
+            in_burst = {id(ev) for ev in burst}
+            paths = sorted({p for p, ev in probes if id(ev) in in_burst})
+            alerts.append(
+                Alert(
+                    rule_id="LS007",
+                    severity=Severity.HIGH,
+                    source="caddy",
+                    title="Sensitive path probing on reverse proxy",
+                    src_ip=ip,
+                    evidence_count=len(burst),
+                    detail=f"{len(burst)} requests for sensitive paths ({', '.join(paths)}).",
+                    mitre_technique="T1595.003 (Active Scanning: Wordlist Scanning)",
+                    nis2_reference="NIS2 Art. 21(2)(b) - Incident handling",
+                    recommended_action=f"Block {ip} at Caddy/UFW and confirm no secret was served.",
                 )
             )
 
