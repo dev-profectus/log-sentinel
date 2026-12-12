@@ -92,7 +92,7 @@ def test_rules_catalog_endpoint() -> None:
     resp = client.get("/rules")
     assert resp.status_code == 200
     body = resp.json()
-    assert body["rules_count"] == 7
+    assert body["rules_count"] == 8
     assert any(r["rule_id"] == "LS006" for r in body["rules"])
 
 

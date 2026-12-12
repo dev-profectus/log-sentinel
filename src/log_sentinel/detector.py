@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ipaddress
+import math
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -24,6 +25,9 @@ class DetectionThresholds:
     dns_block_spike_threshold: int = 10
     sudo_fail_threshold: int = 2
     http_sensitive_path_threshold: int = 3
+    dns_tunnel_threshold: int = 5
+    dns_tunnel_label_length: int = 45
+    dns_tunnel_entropy: float = 4.0
     window_seconds: int | None = None
     allowlist: tuple[str, ...] = ()
 
@@ -83,6 +87,83 @@ def sensitive_path_probe(uri: str) -> str | None:
             return "/phpmyadmin"
         if seg == ".aws" and idx + 1 < len(segments) and segments[idx + 1] == "credentials":
             return "/.aws/credentials"
+    return None
+
+
+# Parent domains whose hostnames are legitimately long or random (CDNs, cloud, telemetry,
+# reverse DNS); LS008 ignores them to avoid false positives.
+DNS_TUNNEL_EXCLUDED_SUFFIXES: tuple[str, ...] = (
+    "arpa",
+    "local",
+    "akadns.net",
+    "akamaiedge.net",
+    "akamaihd.net",
+    "akamaized.net",
+    "edgekey.net",
+    "edgesuite.net",
+    "amazonaws.com",
+    "cloudfront.net",
+    "azureedge.net",
+    "azurefd.net",
+    "trafficmanager.net",
+    "windows.net",
+    "msedge.net",
+    "cloudflare.net",
+    "fastly.net",
+    "fastlylb.net",
+    "googlevideo.com",
+    "googleusercontent.com",
+    "gvt1.com",
+    "1e100.net",
+    "apple-dns.net",
+    "aaplimg.com",
+)
+_SECOND_LEVEL_LABELS = frozenset({"ac", "co", "com", "edu", "gov", "net", "org"})
+# Short labels cannot carry meaningful entropy; below this length only the length rule applies.
+DNS_TUNNEL_MIN_ENTROPY_LABEL = 24
+
+
+def shannon_entropy(text: str) -> float:
+    """Shannon entropy of a string in bits per character."""
+    if not text:
+        return 0.0
+    total = len(text)
+    return -sum((n / total) * math.log2(n / total) for n in Counter(text).values())
+
+
+def _base_domain(labels: list[str]) -> list[str]:
+    """Registrable domain heuristic: last two labels, or three for 'co.uk'-style suffixes."""
+    if len(labels) >= 3 and len(labels[-1]) == 2 and labels[-2] in _SECOND_LEVEL_LABELS:
+        return labels[-3:]
+    return labels[-2:]
+
+
+def dns_tunnel_indicator(
+    qname: str,
+    label_length: int = 45,
+    entropy_threshold: float = 4.0,
+) -> str | None:
+    """Return the base domain when a DNS query looks like tunneling/exfiltration (LS008).
+
+    A query is suspicious when any subdomain label is at least label_length characters long,
+    or is at least DNS_TUNNEL_MIN_ENTROPY_LABEL characters with Shannon entropy at or above
+    entropy_threshold. Excluded CDN/cloud/reverse-DNS suffixes never match.
+    """
+    name = qname.strip().rstrip(".").lower()
+    labels = [label for label in name.split(".") if label]
+    if len(labels) < 3:
+        return None
+    if any(name == s or name.endswith("." + s) for s in DNS_TUNNEL_EXCLUDED_SUFFIXES):
+        return None
+    base = _base_domain(labels)
+    for label in labels[: len(labels) - len(base)]:
+        if len(label) >= label_length:
+            return ".".join(base)
+        if (
+            len(label) >= DNS_TUNNEL_MIN_ENTROPY_LABEL
+            and shannon_entropy(label) >= entropy_threshold
+        ):
+            return ".".join(base)
     return None
 
 
@@ -176,7 +257,7 @@ def detect_alerts(
     events: list[LogEvent],
     thresholds: DetectionThresholds | None = None,
 ) -> list[Alert]:
-    """Run deterministic security rules LS001-LS007 against parsed log events."""
+    """Run deterministic security rules LS001-LS008 against parsed log events."""
     cfg = thresholds or DetectionThresholds()
     allow_nets = _compile_allowlist(cfg.allowlist)
     alerts: list[Alert] = []
@@ -188,6 +269,7 @@ def detect_alerts(
     dns_blocks: dict[str, list[LogEvent]] = defaultdict(list)
     sudo_fails: dict[str, list[LogEvent]] = defaultdict(list)
     path_probes: dict[str, list[tuple[str, LogEvent]]] = defaultdict(list)
+    dns_tunnels: dict[tuple[str, str], list[LogEvent]] = defaultdict(list)
 
     for idx, ev in enumerate(events):
         if _is_allowlisted(ev.src_ip, allow_nets):
@@ -204,8 +286,15 @@ def detect_alerts(
             # Any status counts: a 200 on /.env is worse than a 404.
             if (probed := sensitive_path_probe(ev.target)) is not None:
                 path_probes[ev.src_ip].append((probed, ev))
-        elif ev.event_type == "dns_blocked":
-            dns_blocks[ev.src_ip].append(ev)
+        elif ev.event_type in ("dns_blocked", "dns_allowed"):
+            if ev.event_type == "dns_blocked":
+                dns_blocks[ev.src_ip].append(ev)
+            # Tunnels usually resolve fine, so allowed and blocked queries both count.
+            base = dns_tunnel_indicator(
+                ev.target, cfg.dns_tunnel_label_length, cfg.dns_tunnel_entropy
+            )
+            if base is not None:
+                dns_tunnels[(ev.src_ip, base)].append(ev)
         elif ev.event_type == "sudo_failed":
             sudo_fails[ev.target].append(ev)
 
@@ -351,6 +440,30 @@ def detect_alerts(
                     mitre_technique="T1595.003 (Active Scanning: Wordlist Scanning)",
                     nis2_reference="NIS2 Art. 21(2)(b) - Incident handling",
                     recommended_action=f"Block {ip} at Caddy/UFW and confirm no secret was served.",
+                )
+            )
+
+    # LS008: AdGuard Home DNS tunneling / exfiltration (many distinct encoded subdomains)
+    for (ip, base), queries in dns_tunnels.items():
+        burst = _densest_distinct_target_window(queries, cfg.window_seconds)
+        names = {e.target for e in burst}
+        if len(names) >= cfg.dns_tunnel_threshold:
+            longest = max(len(label) for n in names for label in n.split("."))
+            alerts.append(
+                Alert(
+                    rule_id="LS008",
+                    severity=Severity.HIGH,
+                    source="adguard",
+                    title="Possible DNS tunneling or exfiltration",
+                    src_ip=ip,
+                    evidence_count=len(burst),
+                    detail=(
+                        f"{len(names)} distinct high-entropy/long subdomains of {base} "
+                        f"(longest label {longest} chars)."
+                    ),
+                    mitre_technique="T1071.004 (Application Layer Protocol: DNS)",
+                    nis2_reference="NIS2 Art. 21(2)(b) - Incident handling",
+                    recommended_action=f"Block {base} in AdGuard and isolate client {ip}.",
                 )
             )
 

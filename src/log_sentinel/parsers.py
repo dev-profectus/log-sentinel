@@ -13,6 +13,8 @@ from log_sentinel.models import LogEvent
 
 MAX_LINE_LEN = 4096
 MAX_FIELD_LEN = 120
+# RFC 1035 limit for a full domain name; LS008 needs the whole query to find the base domain.
+MAX_QNAME_LEN = 253
 
 _MONTHS: dict[str, int] = {
     "Jan": 1,
@@ -246,7 +248,7 @@ def parse_json_line(line: str, expected_source: str = "auto") -> LogEvent | None
             source="adguard",
             event_type="dns_blocked" if is_filtered else "dns_allowed",
             src_ip=ip,
-            target=_clean_field(str(obj.get("QH", ""))),
+            target=_clean_field(str(obj.get("QH", "")), MAX_QNAME_LEN),
             status="blocked" if is_filtered else "allowed",
             raw=stripped[:MAX_LINE_LEN],
             timestamp=ts,
