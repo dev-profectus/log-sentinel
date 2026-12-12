@@ -14,13 +14,13 @@
 ```mermaid
 flowchart LR
     Logs["OpenSSH / UFW / Caddy / AdGuard Logs"] --> Parser["Normalized Log Parsers"]
-    Parser --> Det["Deterministic Engine (LS001–LS006)<br/>0% GPU · MITRE ATT&CK + NIS2"]
-    Det --> Out["CLI (Text / JSON) & FastAPI /analyze"]
+    Parser --> Det["Deterministic Engine (LS001–LS008)<br/>0% GPU · MITRE ATT&CK + NIS2"]
+    Det --> Out["CLI (Text / JSON / Markdown / SARIF) & FastAPI /analyze"]
     Det -. "Optional --ai / use_ai=true" .-> Ollama["Local Ollama LLM<br/>(24/7 CPU or On-Demand GPU)"]
     Ollama -. "Executive Triage & Containment" .-> Out
 ```
 
-## Detection Rules (`LS001–LS006`)
+## Detection Rules (`LS001–LS008`)
 
 | Rule | Severity | Source | Pattern | MITRE ATT&CK | NIS2 Mapping |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -30,6 +30,8 @@ flowchart LR
 | **`LS004`** | `MEDIUM` | Caddy JSON | Burst of HTTP `401`/`403`/`404` probes | `T1595` (Active Scanning) | Art. 21(2)(b) |
 | **`LS005`** | `HIGH` | AdGuard Home | Spike in filtered/blocked DNS queries | `T1071.004` (DNS) | Art. 21(2)(b) |
 | **`LS006`** | `HIGH` | OpenSSH/PAM | Repeated `sudo` privilege escalation failures | `T1548.003` (Sudo) | Art. 21(2)(i) |
+| **`LS007`** | `HIGH` | Caddy JSON | Probing of sensitive paths (`/.env`, `/.git/`, `/wp-login.php`, `/xmlrpc.php`, `/phpmyadmin`, `/actuator`, `/server-status`, `/.aws/credentials`), any status | `T1595.003` (Wordlist Scanning) | Art. 21(2)(b) |
+| **`LS008`** | `HIGH` | AdGuard Home | DNS tunneling/exfiltration: distinct subdomains with labels ≥ 45 chars or high Shannon entropy, per client and base domain (CDN/cloud suffixes excluded) | `T1071.004` (DNS) | Art. 21(2)(b) |
 
 ---
 
@@ -54,6 +56,13 @@ docker run --rm -p 127.0.0.1:8000:8000 ghcr.io/dev-profectus/log-sentinel:latest
 ```
 
 ---
+
+### SARIF 2.1.0 for CI and SIEM Pipelines
+```bash
+# Deterministic SARIF (no timestamps or AI output): severity -> error/warning/note,
+# MITRE/NIS2 tags, stable partialFingerprints and a counts-only run summary
+log-sentinel /var/log/caddy/access.log --source caddy --format sarif -o log-sentinel.sarif --fail-on none
+```
 
 ### Sliding Time Windows, Allowlists & Optional API Key
 ```bash

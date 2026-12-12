@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.2.0] - 2026-12-12
+### Added
+- **LS007** (`HIGH`, `MITRE T1595.003` / `NIS2 Art. 21(2)(b)`): Caddy JSON requests probing sensitive paths (`/.env*`, `/.git/`, `/wp-login.php`, `/xmlrpc.php`, `/phpmyadmin*`, `/actuator`, `/server-status`, `/.aws/credentials`). Matching is per path segment after removing the query string, one level of percent-decoding and lower-casing; every HTTP status counts. Honours `window_seconds`, the IP/CIDR allowlist and `http_sensitive_path_threshold` (default 3).
+- **LS008** (`HIGH`, `MITRE T1071.004` / `NIS2 Art. 21(2)(b)`): AdGuard Home DNS tunneling/exfiltration. A query is suspicious when a subdomain label is ≥ 45 characters, or ≥ 24 characters with Shannon entropy ≥ 4.0 bits/char; the alert needs `dns_tunnel_threshold` (default 5) distinct suspicious names from the same client to the same base domain inside the window. Common CDN/cloud/telemetry suffixes and `.arpa` are excluded; allowed and blocked queries both count.
+- **`--format sarif`**: SARIF 2.1.0 output (`error`/`warning`/`note`, numeric `security-severity`, `mitre:`/`nis2:` tags, stable `partialFingerprints`, workspace-relative `artifactLocation` and a deterministic counts-only run summary). `--ai` is ignored with SARIF so the output stays reproducible.
+- **Tests:** 74 new cases for LS007, LS008 and SARIF (positives, CDN/legitimate-path false positives, sliding windows, allowlists and JSON-schema validation); `jsonschema` added to the `dev` extra.
+### Changed
+- AdGuard query names are kept up to 253 characters (RFC 1035) instead of 120, so LS008 sees the full name.
+- `GET /rules` lists 8 rules; version bumped to 1.2.0 (`pyproject.toml`, `__version__`, `/health`).
+
 ## v1.1.0 (2026-12-04)
 - **Security (P0):** Eliminated quadratic ReDoS in UFW parser via linear `KEY=VAL` extraction and per-line length bounds.
 - **Security:** Hardened Ollama triage against prompt injection (`/api/chat` role separation, `<alerts_json>` delimiters, control-char sanitization), restricted client `ollama_model` override to server allowlist, validated `allowlist` CIDRs (`422` in API / exit `2` in CLI), removed client-supplied `ollama_url` (SSRF prevention), synchronized `_METRICS` with a thread lock, sanitized 502 responses, and added SHA-256 verification for CI Gitleaks downloads.
