@@ -13,6 +13,7 @@ from log_sentinel.detector import DetectionThresholds, detect_alerts, validate_a
 from log_sentinel.models import AnalysisReport, Severity
 from log_sentinel.ollama_client import OllamaError, summarize_alerts
 from log_sentinel.parsers import parse_log_file
+from log_sentinel.sarif import report_to_sarif
 
 
 def _md_escape(text: str) -> str:
@@ -84,9 +85,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--format",
-        choices=("text", "json", "markdown"),
+        choices=("text", "json", "markdown", "sarif"),
         default="text",
-        help="Output format: text, json, or markdown (default: text).",
+        help="Output format: text, json, markdown, or sarif (SARIF 2.1.0) (default: text).",
     )
     parser.add_argument(
         "-o",
@@ -177,7 +178,10 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     ai_summary: str | None = None
-    if args.ai and alerts:
+    if args.ai and args.format == "sarif":
+        # SARIF output stays deterministic, so the AI triage is not requested at all.
+        print("Warning: --ai is ignored with --format sarif.", file=sys.stderr)
+    elif args.ai and alerts:
         try:
             ai_summary = summarize_alerts(
                 alerts,
@@ -194,6 +198,8 @@ def main(argv: list[str] | None = None) -> int:
         rendered = json.dumps(payload, indent=2)
     elif args.format == "markdown":
         rendered = format_markdown_report(report, ai_summary=ai_summary)
+    elif args.format == "sarif":
+        rendered = json.dumps(report_to_sarif(report), indent=2)
     else:
         rendered = format_text_report(report, ai_summary=ai_summary)
 
