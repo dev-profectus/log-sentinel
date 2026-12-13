@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+### Added
+- **LS011** (`HIGH`, `MITRE T1110.003` / `NIS2 Art. 21(2)(b)`): OpenSSH password spraying or user enumeration, `ssh_spray_user_threshold` (default 5) or more distinct usernames in failed logins from one IP, honouring `window_seconds` and the allowlist. `LS001` is unchanged.
+- **`--format html`:** self-contained incident report with severity counts, alerts, MITRE ATT&CK and NIS2 mapping and the optional AI triage. All values are HTML-escaped and a restrictive Content-Security-Policy is set.
+### Changed
+- `GET /rules` lists 11 rules.
+
 ## [1.3.0] - 2026-12-13
 ### Added
 - **LS009** (`HIGH`, `MITRE T1190` / `NIS2 Art. 21(2)(b)`): exploit payloads in Caddy request URIs (path traversal, SQL `union select`, `<script`, `${jndi:`, `/etc/passwd`, `cmd=`) after up to two rounds of percent-decoding. Matching uses substring tests only (no backtracking), alerts name the payload family without echoing it, and `http_exploit_threshold` (default 1), the sliding window and the allowlist apply. Headers and bodies are not inspected.

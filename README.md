@@ -14,13 +14,13 @@
 ```mermaid
 flowchart LR
     Logs["OpenSSH / UFW / Caddy / AdGuard Logs"] --> Parser["Normalized Log Parsers"]
-    Parser --> Det["Deterministic Engine (LS001–LS010)<br/>0% GPU · MITRE ATT&CK + NIS2"]
-    Det --> Out["CLI (Text / JSON / Markdown / SARIF) & FastAPI /analyze"]
+    Parser --> Det["Deterministic Engine (LS001–LS011)<br/>0% GPU · MITRE ATT&CK + NIS2"]
+    Det --> Out["CLI (Text / JSON / Markdown / SARIF / HTML) & FastAPI /analyze"]
     Det -. "Optional --ai / use_ai=true" .-> Ollama["Local Ollama LLM<br/>(24/7 CPU or On-Demand GPU)"]
     Ollama -. "Executive Triage & Containment" .-> Out
 ```
 
-## Detection Rules (`LS001–LS010`)
+## Detection Rules (`LS001–LS011`)
 
 | Rule | Severity | Source | Pattern | MITRE ATT&CK | NIS2 Mapping |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -34,6 +34,7 @@ flowchart LR
 | **`LS008`** | `HIGH` | AdGuard Home | DNS tunneling/exfiltration: distinct subdomains with labels ≥ 45 chars or high Shannon entropy, per client and base domain (CDN/cloud suffixes excluded) | `T1071.004` (DNS) | Art. 21(2)(b) |
 | **`LS009`** | `HIGH` | Caddy JSON | Exploit payloads in the URI/query: path traversal (`../`, `%2e%2e`), `union select`, `<script`, `${jndi:`, `/etc/passwd`, `cmd=`; one hit is enough. Request headers and bodies are not inspected | `T1190` (Exploit Public-Facing Application) | Art. 21(2)(b) |
 | **`LS010`** | `MEDIUM` | Caddy JSON | Upstream failure burst: ≥ 10 HTTP `5xx` on the same host within the sliding window (300 s when none is set) | `T1499` (Endpoint DoS) | Art. 21(2)(c) |
+| **`LS011`** | `HIGH` | OpenSSH | Password spraying / user enumeration: failed logins for ≥ 5 distinct usernames from one IP (within the sliding window when set). A single account hammered repeatedly stays with `LS001`; a spray usually raises both | `T1110.003` (Password Spraying) | Art. 21(2)(b) |
 
 ---
 
@@ -64,6 +65,13 @@ docker run --rm -p 127.0.0.1:8000:8000 ghcr.io/dev-profectus/log-sentinel:latest
 # Deterministic SARIF (no timestamps or AI output): severity -> error/warning/note,
 # MITRE/NIS2 tags, stable partialFingerprints and a counts-only run summary
 log-sentinel /var/log/caddy/access.log --source caddy --format sarif -o log-sentinel.sarif --fail-on none
+```
+
+### Self-Contained HTML Incident Report
+```bash
+# Dark-theme report with severity counts and MITRE/NIS2 mapping; every value is HTML-escaped,
+# there is no script and nothing is loaded from the network
+log-sentinel /var/log/auth.log --format html -o incident.html --fail-on none
 ```
 
 ### Sliding Time Windows, Allowlists & Optional API Key
