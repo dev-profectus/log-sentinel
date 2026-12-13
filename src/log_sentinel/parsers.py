@@ -40,15 +40,25 @@ ISO_TS_RE = re.compile(
     r"^(?P<iso>\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?)"
 )
 
+# The user name is chosen by the client and may itself contain "from <ip> port <n>". The user group
+# is greedy so that the address sshd appended (the last one) wins.
+_SSH_SOURCE = r"(?P<{}>[0-9a-fA-F:.]+)(?= port \d+|\s*(?:\[preauth\])?\s*$)"
+PROGRAM_TAG_RE = re.compile(r"\b(?P<program>sshd|sudo)(?:\[\d+\])?:")
 SSH_FAIL_RE = re.compile(
     r"sshd(?:\[\d+\])?:\s+(?:"
     r"Failed (?:password|publickey|keyboard-interactive(?:/pam)?|none) "
-    r"for (?:invalid user )?(?P<user>\S+) from (?P<ip>[0-9a-fA-F:.]+)"
-    r"|Invalid user (?P<inv_user>\S+) from (?P<inv_ip>[0-9a-fA-F:.]+))"
+    r"for (?:invalid user )?(?P<user>.*) from " + _SSH_SOURCE.format("ip")
+    + r"|Invalid user (?P<inv_user>.*) from " + _SSH_SOURCE.format("inv_ip")
+    + r")"
 )
 SSH_ACCEPT_RE = re.compile(
     r"sshd(?:\[\d+\])?:\s+Accepted (?:password|publickey|keyboard-interactive(?:/pam)?) "
-    r"for (?P<user>\S+) from (?P<ip>[0-9a-fA-F:.]+)"
+    r"for (?P<user>.*) from " + _SSH_SOURCE.format("ip")
+)
+# A certificate's key ID is also client text, logged after the real address.
+SSH_CERT_ID_RE = re.compile(
+    r"(?P<keep> ssh2: [\w-]+-CERT (?:SHA256|MD5):[\w+/=:]+) ID .*"
+    r"\(serial \d+\) CA [\w-]+ (?:SHA256|MD5):\S+.*$"
 )
 SUDO_USER_RE = re.compile(
     r"sudo:\s*(?P<user>\S+)\s*:\s*(?:user NOT in sudoers|\d+ incorrect password attempts)"
@@ -132,30 +142,15 @@ def _extract_json_timestamp(obj: dict[str, Any]) -> float | None:
 
 def parse_ssh_line(line: str) -> LogEvent | None:
     """Parse an OpenSSH or PAM sudo auth.log line."""
-    bounded = line[:MAX_LINE_LEN]
+    bounded = line
+    if len(line) > MAX_LINE_LEN:
+        # Keep both ends: a very long user name must not push the real address out of the line.
+        bounded = line[: MAX_LINE_LEN // 2] + line[-MAX_LINE_LEN // 2 :]
     ts = _extract_text_timestamp(bounded)
-    if match := SSH_FAIL_RE.search(bounded):
-        user = match.group("user") or match.group("inv_user") or "unknown"
-        ip = match.group("ip") or match.group("inv_ip") or ""
-        return LogEvent(
-            source="ssh",
-            event_type="ssh_failed",
-            src_ip=_clean_field(ip, 64),
-            target=_clean_field(user),
-            status="failed",
-            raw=bounded.strip(),
-            timestamp=ts,
-        )
-    if match := SSH_ACCEPT_RE.search(bounded):
-        return LogEvent(
-            source="ssh",
-            event_type="ssh_accepted",
-            src_ip=_clean_field(match.group("ip"), 64),
-            target=_clean_field(match.group("user")),
-            status="accepted",
-            raw=bounded.strip(),
-            timestamp=ts,
-        )
+    # Only the first program tag is genuine; later ones are text inside the message.
+    tag = PROGRAM_TAG_RE.search(bounded)
+    if tag and tag.group("program") == "sshd":
+        return _parse_sshd_message(bounded, tag.start(), ts)
     if match := SUDO_USER_RE.search(bounded):
         return LogEvent(
             source="ssh",
@@ -178,6 +173,34 @@ def parse_ssh_line(line: str) -> LogEvent | None:
             src_ip="local",
             target=_clean_field(caller),
             status="failed",
+            raw=bounded.strip(),
+            timestamp=ts,
+        )
+    return None
+
+
+def _parse_sshd_message(bounded: str, start: int, ts: float | None) -> LogEvent | None:
+    """Parse the sshd message that begins at the program tag."""
+    message = SSH_CERT_ID_RE.sub(r"\g<keep>", bounded)
+    if match := SSH_FAIL_RE.match(message, start):
+        user = match.group("user") or match.group("inv_user") or "unknown"
+        ip = match.group("ip") or match.group("inv_ip") or ""
+        return LogEvent(
+            source="ssh",
+            event_type="ssh_failed",
+            src_ip=_clean_field(ip, 64),
+            target=_clean_field(user),
+            status="failed",
+            raw=bounded.strip(),
+            timestamp=ts,
+        )
+    if match := SSH_ACCEPT_RE.match(message, start):
+        return LogEvent(
+            source="ssh",
+            event_type="ssh_accepted",
+            src_ip=_clean_field(match.group("ip"), 64),
+            target=_clean_field(match.group("user")),
+            status="accepted",
             raw=bounded.strip(),
             timestamp=ts,
         )
