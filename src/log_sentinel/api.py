@@ -92,6 +92,13 @@ RULES_CATALOG: list[dict[str, str]] = [
         "mitre_technique": "T1071.004 (Application Layer Protocol: DNS)",
         "nis2_reference": "NIS2 Art. 21(2)(b)",
     },
+    {
+        "rule_id": "LS009",
+        "severity": "HIGH",
+        "source": "caddy",
+        "mitre_technique": "T1190 (Exploit Public-Facing Application)",
+        "nis2_reference": "NIS2 Art. 21(2)(b)",
+    },
 ]
 
 
@@ -197,7 +204,7 @@ def analyze(
     req: AnalyzeRequest,
     x_api_key: Annotated[str | None, Header()] = None,
 ) -> dict[str, Any]:
-    """Parse raw logs, run deterministic rules LS001-LS008, and optionally triage via Ollama."""
+    """Parse raw logs, run deterministic rules LS001-LS009, and optionally triage via Ollama."""
     _check_api_key(x_api_key)
 
     thresholds = DetectionThresholds(

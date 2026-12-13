@@ -13,6 +13,8 @@ from log_sentinel.models import LogEvent
 
 MAX_LINE_LEN = 4096
 MAX_FIELD_LEN = 120
+# Exploit payloads are often appended to long URIs, so matching needs more than a display field.
+MAX_URI_LEN = 4096
 # RFC 1035 limit for a full domain name; LS008 needs the whole query to find the base domain.
 MAX_QNAME_LEN = 253
 
@@ -226,7 +228,8 @@ def parse_json_line(line: str, expected_source: str = "auto") -> LogEvent | None
         raw_ip = str(req.get("client_ip") or req.get("remote_ip") or "").strip()
         ip = _normalize_client_ip(raw_ip)
         status = str(obj.get("status", "")).strip()
-        uri = _clean_field(str(req.get("uri", "/")))
+        full_uri = _clean_field(str(req.get("uri", "/")), MAX_URI_LEN)
+        uri = full_uri[:MAX_FIELD_LEN]
         if ip and status:
             return LogEvent(
                 source="caddy",
@@ -236,6 +239,7 @@ def parse_json_line(line: str, expected_source: str = "auto") -> LogEvent | None
                 status=_clean_field(status, 16),
                 raw=stripped[:MAX_LINE_LEN],
                 timestamp=ts,
+                uri=full_uri,
             )
 
     if expected_source in ("auto", "adguard") and "IP" in obj and "QH" in obj:

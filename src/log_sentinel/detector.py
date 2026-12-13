@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import math
+import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass
@@ -28,6 +29,7 @@ class DetectionThresholds:
     dns_tunnel_threshold: int = 5
     dns_tunnel_label_length: int = 45
     dns_tunnel_entropy: float = 4.0
+    http_exploit_threshold: int = 1
     window_seconds: int | None = None
     allowlist: tuple[str, ...] = ()
 
@@ -88,6 +90,43 @@ def sensitive_path_probe(uri: str) -> str | None:
         if seg == ".aws" and idx + 1 < len(segments) and segments[idx + 1] == "credentials":
             return "/.aws/credentials"
     return None
+
+
+_URI_DELIMITERS_RE = re.compile(r"[?&=;#]")
+
+
+def _decode_uri(uri: str) -> str:
+    """Normalise a request URI for matching: two decoding rounds, lower case, one space."""
+    path, sep, query = uri.partition("?")
+    text = unquote(unquote(path + sep + query.replace("+", " ")))
+    text = text.replace("\\", "/").replace("/**/", " ").lower()
+    return " ".join(text.split())
+
+
+def exploit_payload_families(uri: str) -> set[str]:
+    """Return the exploit payload families found in a request URI (LS009).
+
+    Only plain substring tests and a single-character-class split are used, so the cost is
+    linear in the URI length and no input can trigger catastrophic backtracking.
+    """
+    text = _decode_uri(uri)
+    found: set[str] = set()
+    # A '..' counts only as a path segment, so 'a..b' or '?q=..' are not traversal.
+    if "%2e%2e" in uri.lower() or any(
+        "/" in part and ".." in part.split("/") for part in _URI_DELIMITERS_RE.split(text)
+    ):
+        found.add("path traversal")
+    if "union select" in text or "union all select" in text:
+        found.add("SQL injection")
+    if "<script" in text:
+        found.add("script injection")
+    if "${jndi:" in text:
+        found.add("JNDI lookup")
+    if "/etc/passwd" in text:
+        found.add("sensitive file read")
+    if any(marker in text for marker in ("?cmd=", "&cmd=", ";cmd=")):
+        found.add("command parameter")
+    return found
 
 
 # Parent domains whose hostnames are legitimately long or random (CDNs, cloud, telemetry,
@@ -257,7 +296,7 @@ def detect_alerts(
     events: list[LogEvent],
     thresholds: DetectionThresholds | None = None,
 ) -> list[Alert]:
-    """Run deterministic security rules LS001-LS008 against parsed log events."""
+    """Run deterministic security rules LS001-LS009 against parsed log events."""
     cfg = thresholds or DetectionThresholds()
     allow_nets = _compile_allowlist(cfg.allowlist)
     alerts: list[Alert] = []
@@ -269,6 +308,7 @@ def detect_alerts(
     dns_blocks: dict[str, list[LogEvent]] = defaultdict(list)
     sudo_fails: dict[str, list[LogEvent]] = defaultdict(list)
     path_probes: dict[str, list[tuple[str, LogEvent]]] = defaultdict(list)
+    exploit_hits: dict[str, list[tuple[set[str], LogEvent]]] = defaultdict(list)
     dns_tunnels: dict[tuple[str, str], list[LogEvent]] = defaultdict(list)
 
     for idx, ev in enumerate(events):
@@ -286,6 +326,8 @@ def detect_alerts(
             # Any status counts: a 200 on /.env is worse than a 404.
             if (probed := sensitive_path_probe(ev.target)) is not None:
                 path_probes[ev.src_ip].append((probed, ev))
+            if families := exploit_payload_families(ev.uri or ev.target):
+                exploit_hits[ev.src_ip].append((families, ev))
         elif ev.event_type in ("dns_blocked", "dns_allowed"):
             if ev.event_type == "dns_blocked":
                 dns_blocks[ev.src_ip].append(ev)
@@ -464,6 +506,32 @@ def detect_alerts(
                     mitre_technique="T1071.004 (Application Layer Protocol: DNS)",
                     nis2_reference="NIS2 Art. 21(2)(b) - Incident handling",
                     recommended_action=f"Block {base} in AdGuard and isolate client {ip}.",
+                )
+            )
+
+    # LS009: exploit payloads in requests to public-facing applications
+    for ip, hits in exploit_hits.items():
+        burst = _densest_window([ev for _, ev in hits], cfg.window_seconds)
+        if len(burst) >= cfg.http_exploit_threshold:
+            in_burst = {id(ev) for ev in burst}
+            # Family names only: echoing raw payloads would carry them into reports and chats.
+            kinds = sorted({k for found, ev in hits if id(ev) in in_burst for k in found})
+            statuses = sorted({ev.status for ev in burst})
+            alerts.append(
+                Alert(
+                    rule_id="LS009",
+                    severity=Severity.HIGH,
+                    source="caddy",
+                    title="Exploit payload in web request",
+                    src_ip=ip,
+                    evidence_count=len(burst),
+                    detail=(
+                        f"{len(burst)} request(s) carrying {', '.join(kinds)} payloads "
+                        f"(HTTP {', '.join(statuses[:5])})."
+                    ),
+                    mitre_technique="T1190 (Exploit Public-Facing Application)",
+                    nis2_reference="NIS2 Art. 21(2)(b) - Incident handling",
+                    recommended_action=f"Block {ip} and check the application logs for impact.",
                 )
             )
 

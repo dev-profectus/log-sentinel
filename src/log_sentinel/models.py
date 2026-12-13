@@ -35,6 +35,8 @@ class LogEvent:
     status: str = ""
     raw: str = ""
     timestamp: float | None = None
+    # Caddy only: request URI kept beyond the display limit of 'target' (LS009).
+    uri: str = ""
 
 
 @dataclass(frozen=True)
