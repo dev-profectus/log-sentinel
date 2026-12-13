@@ -10,6 +10,7 @@ from pathlib import Path
 
 from log_sentinel import __version__
 from log_sentinel.detector import DetectionThresholds, detect_alerts, validate_allowlist
+from log_sentinel.html_report import report_to_html
 from log_sentinel.models import AnalysisReport, Severity
 from log_sentinel.ollama_client import OllamaError, summarize_alerts
 from log_sentinel.parsers import parse_log_file
@@ -85,9 +86,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--format",
-        choices=("text", "json", "markdown", "sarif"),
+        choices=("text", "json", "markdown", "sarif", "html"),
         default="text",
-        help="Output format: text, json, markdown, or sarif (SARIF 2.1.0) (default: text).",
+        help="Output format: text, json, markdown, sarif (SARIF 2.1.0), or html (default: text).",
     )
     parser.add_argument(
         "-o",
@@ -200,6 +201,8 @@ def main(argv: list[str] | None = None) -> int:
         rendered = format_markdown_report(report, ai_summary=ai_summary)
     elif args.format == "sarif":
         rendered = json.dumps(report_to_sarif(report), indent=2)
+    elif args.format == "html":
+        rendered = report_to_html(report, ai_summary=ai_summary)
     else:
         rendered = format_text_report(report, ai_summary=ai_summary)
 
