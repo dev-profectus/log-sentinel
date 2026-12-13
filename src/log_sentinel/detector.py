@@ -33,6 +33,7 @@ class DetectionThresholds:
     http_5xx_threshold: int = 10
     # LS010 is about bursts, so it stays windowed even when no global window is set.
     http_5xx_window_seconds: int = 300
+    ssh_spray_user_threshold: int = 5
     window_seconds: int | None = None
     allowlist: tuple[str, ...] = ()
 
@@ -299,7 +300,7 @@ def detect_alerts(
     events: list[LogEvent],
     thresholds: DetectionThresholds | None = None,
 ) -> list[Alert]:
-    """Run deterministic security rules LS001-LS010 against parsed log events."""
+    """Run deterministic security rules LS001-LS011 against parsed log events."""
     cfg = thresholds or DetectionThresholds()
     allow_nets = _compile_allowlist(cfg.allowlist)
     alerts: list[Alert] = []
@@ -567,6 +568,34 @@ def detect_alerts(
                     nis2_reference="NIS2 Art. 21(2)(c) - Business continuity",
                     recommended_action=f"Check the upstream of {service} and its request load.",
                     resource=service,
+                )
+            )
+
+    # LS011: password spraying / user enumeration (many distinct accounts from one source).
+    # LS001 counts attempts; this counts accounts, so one hammered user never matches.
+    for ip, indexed_fails in ssh_fails.items():
+        burst = _densest_distinct_target_window(
+            [ev for _, ev in indexed_fails], cfg.window_seconds
+        )
+        users = sorted({e.target for e in burst})
+        if len(users) >= cfg.ssh_spray_user_threshold:
+            alerts.append(
+                Alert(
+                    rule_id="LS011",
+                    severity=Severity.HIGH,
+                    source="ssh",
+                    title="SSH password spraying or user enumeration",
+                    src_ip=ip,
+                    evidence_count=len(burst),
+                    detail=(
+                        f"{len(users)} distinct usernames in failed logins "
+                        f"(e.g. {', '.join(users[:5])})."
+                    ),
+                    mitre_technique="T1110.003 (Password Spraying)",
+                    nis2_reference="NIS2 Art. 21(2)(b) - Incident handling",
+                    recommended_action=(
+                        f"Block {ip} and confirm none of the targeted accounts allows passwords."
+                    ),
                 )
             )
 
