@@ -8,6 +8,7 @@
 - `GET /rules` lists 11 rules.
 ### Fixed
 - **SSH source attribution (security):** a user name such as `x from 198.51.100.7` made a failed login count against that address, allowing another host to be framed or an allowlisted address to be impersonated (`LS001`, `LS002`, `LS011`). The address is now the one sshd appends, only the first program tag of a line is honoured, certificate key IDs are ignored and user names containing spaces are parsed.
+- **OpenSSH 9.8+:** lines logged by `sshd-session` and `sshd-auth` were ignored, so SSH rules saw no events on recent distributions.
 
 ## [1.3.0] - 2026-12-13
 ### Added

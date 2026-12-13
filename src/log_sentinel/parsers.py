@@ -43,16 +43,18 @@ ISO_TS_RE = re.compile(
 # The user name is chosen by the client and may itself contain "from <ip> port <n>". The user group
 # is greedy so that the address sshd appended (the last one) wins.
 _SSH_SOURCE = r"(?P<{}>[0-9a-fA-F:.]+)(?= port \d+|\s*(?:\[preauth\])?\s*$)"
-PROGRAM_TAG_RE = re.compile(r"\b(?P<program>sshd|sudo)(?:\[\d+\])?:")
+# OpenSSH 9.8 moved per-connection logging to sshd-session, and 10.0 added sshd-auth.
+_SSHD = r"sshd(?:-session|-auth)?"
+PROGRAM_TAG_RE = re.compile(r"\b(?P<program>" + _SSHD + r"|sudo)(?:\[\d+\])?:")
 SSH_FAIL_RE = re.compile(
-    r"sshd(?:\[\d+\])?:\s+(?:"
+    _SSHD + r"(?:\[\d+\])?:\s+(?:"
     r"Failed (?:password|publickey|keyboard-interactive(?:/pam)?|none) "
     r"for (?:invalid user )?(?P<user>.*) from " + _SSH_SOURCE.format("ip")
     + r"|Invalid user (?P<inv_user>.*) from " + _SSH_SOURCE.format("inv_ip")
     + r")"
 )
 SSH_ACCEPT_RE = re.compile(
-    r"sshd(?:\[\d+\])?:\s+Accepted (?:password|publickey|keyboard-interactive(?:/pam)?) "
+    _SSHD + r"(?:\[\d+\])?:\s+Accepted (?:password|publickey|keyboard-interactive(?:/pam)?) "
     r"for (?P<user>.*) from " + _SSH_SOURCE.format("ip")
 )
 # A certificate's key ID is also client text, logged after the real address.
@@ -149,7 +151,7 @@ def parse_ssh_line(line: str) -> LogEvent | None:
     ts = _extract_text_timestamp(bounded)
     # Only the first program tag is genuine; later ones are text inside the message.
     tag = PROGRAM_TAG_RE.search(bounded)
-    if tag and tag.group("program") == "sshd":
+    if tag and tag.group("program").startswith("sshd"):
         return _parse_sshd_message(bounded, tag.start(), ts)
     if match := SUDO_USER_RE.search(bounded):
         return LogEvent(

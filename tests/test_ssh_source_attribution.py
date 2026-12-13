@@ -52,6 +52,21 @@ def test_ipv6_source() -> None:
     assert event.src_ip == "2001:db8::1"
 
 
+@pytest.mark.parametrize("program", ["sshd", "sshd-session", "sshd-auth"])
+@pytest.mark.parametrize(
+    ("message", "event_type"),
+    [
+        (f"Failed password for root from {REAL} port 4000 ssh2", "ssh_failed"),
+        (f"Invalid user admin from {REAL} port 4000", "ssh_failed"),
+        (f"Accepted publickey for root from {REAL} port 4000 ssh2", "ssh_accepted"),
+    ],
+)
+def test_split_openssh_daemons_are_recognised(program: str, message: str, event_type: str) -> None:
+    event = parse_ssh_line(f"Jan 12 10:00:00 host {program}[1]: {message}")
+    assert event is not None
+    assert (event.event_type, event.src_ip) == (event_type, REAL)
+
+
 @pytest.mark.parametrize(
     "injected",
     [
