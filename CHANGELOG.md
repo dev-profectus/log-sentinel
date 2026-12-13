@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.3.0] - 2026-12-13
+### Added
+- **LS009** (`HIGH`, `MITRE T1190` / `NIS2 Art. 21(2)(b)`): exploit payloads in Caddy request URIs (path traversal, SQL `union select`, `<script`, `${jndi:`, `/etc/passwd`, `cmd=`) after up to two rounds of percent-decoding. Matching uses substring tests only (no backtracking), alerts name the payload family without echoing it, and `http_exploit_threshold` (default 1), the sliding window and the allowlist apply. Headers and bodies are not inspected.
+- **LS010** (`MEDIUM`, `MITRE T1499` / `NIS2 Art. 21(2)(c)`): `http_5xx_threshold` (default 10) or more HTTP 5xx responses from the same virtual host within `window_seconds` (300 s by default). The alert carries a `resource` field with the host; SARIF fingerprints include it.
+- **Tests:** 47 new cases for LS009 and LS010 (payload families, legitimate URIs, hostile long inputs, allowlist, windows and SARIF).
+### Changed
+- Caddy request URIs are kept up to 4096 characters for LS009 (the displayed target is still 120).
+- `GET /rules` lists 10 rules; version bumped to 1.3.0 (`pyproject.toml`, `__version__`, `/health`).
+
 ## [1.2.0] - 2026-12-12
 ### Added
 - **LS007** (`HIGH`, `MITRE T1595.003` / `NIS2 Art. 21(2)(b)`): Caddy JSON requests probing sensitive paths (`/.env*`, `/.git/`, `/wp-login.php`, `/xmlrpc.php`, `/phpmyadmin*`, `/actuator`, `/server-status`, `/.aws/credentials`). Matching is per path segment after removing the query string, one level of percent-decoding and lower-casing; every HTTP status counts. Honours `window_seconds`, the IP/CIDR allowlist and `http_sensitive_path_threshold` (default 3).

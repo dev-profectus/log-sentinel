@@ -23,7 +23,7 @@ def test_health_endpoint() -> None:
     assert resp.status_code == 200
     body = resp.json()
     assert body["status"] == "ok"
-    assert body["version"] == __version__ == "1.2.0"
+    assert body["version"] == __version__ == "1.3.0"
 
 
 def test_version_matches_pyproject() -> None:
