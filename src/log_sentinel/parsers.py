@@ -240,6 +240,7 @@ def parse_json_line(line: str, expected_source: str = "auto") -> LogEvent | None
                 raw=stripped[:MAX_LINE_LEN],
                 timestamp=ts,
                 uri=full_uri,
+                host=_normalize_client_ip(_clean_field(str(req.get("host") or ""))).lower(),
             )
 
     if expected_source in ("auto", "adguard") and "IP" in obj and "QH" in obj:

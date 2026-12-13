@@ -37,6 +37,8 @@ class LogEvent:
     timestamp: float | None = None
     # Caddy only: request URI kept beyond the display limit of 'target' (LS009).
     uri: str = ""
+    # Caddy only: requested virtual host, used to group upstream failures (LS010).
+    host: str = ""
 
 
 @dataclass(frozen=True)
@@ -53,9 +55,11 @@ class Alert:
     mitre_technique: str
     nis2_reference: str
     recommended_action: str
+    # Affected service, for alerts scoped to a resource rather than a source IP (LS010).
+    resource: str = ""
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data = {
             "rule_id": self.rule_id,
             "severity": self.severity.value,
             "source": self.source,
@@ -67,6 +71,9 @@ class Alert:
             "nis2_reference": self.nis2_reference,
             "recommended_action": self.recommended_action,
         }
+        if self.resource:
+            data["resource"] = self.resource
+        return data
 
 
 @dataclass

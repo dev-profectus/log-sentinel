@@ -64,6 +64,8 @@ def artifact_location(target: str, base_dir: Path | None = None) -> dict[str, st
 def _fingerprint(alert: Alert) -> str:
     """Stable identity of an alert across runs, so CI can deduplicate repeated findings."""
     key = f"{alert.rule_id}|{alert.source}|{alert.src_ip}"
+    if alert.resource:
+        key += f"|{alert.resource}"
     return hashlib.sha256(key.encode("utf-8")).hexdigest()[:32]
 
 

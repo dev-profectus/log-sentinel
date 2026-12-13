@@ -30,6 +30,9 @@ class DetectionThresholds:
     dns_tunnel_label_length: int = 45
     dns_tunnel_entropy: float = 4.0
     http_exploit_threshold: int = 1
+    http_5xx_threshold: int = 10
+    # LS010 is about bursts, so it stays windowed even when no global window is set.
+    http_5xx_window_seconds: int = 300
     window_seconds: int | None = None
     allowlist: tuple[str, ...] = ()
 
@@ -296,7 +299,7 @@ def detect_alerts(
     events: list[LogEvent],
     thresholds: DetectionThresholds | None = None,
 ) -> list[Alert]:
-    """Run deterministic security rules LS001-LS009 against parsed log events."""
+    """Run deterministic security rules LS001-LS010 against parsed log events."""
     cfg = thresholds or DetectionThresholds()
     allow_nets = _compile_allowlist(cfg.allowlist)
     alerts: list[Alert] = []
@@ -310,6 +313,7 @@ def detect_alerts(
     path_probes: dict[str, list[tuple[str, LogEvent]]] = defaultdict(list)
     exploit_hits: dict[str, list[tuple[set[str], LogEvent]]] = defaultdict(list)
     dns_tunnels: dict[tuple[str, str], list[LogEvent]] = defaultdict(list)
+    server_errors: dict[str, list[LogEvent]] = defaultdict(list)
 
     for idx, ev in enumerate(events):
         if _is_allowlisted(ev.src_ip, allow_nets):
@@ -323,6 +327,8 @@ def detect_alerts(
         elif ev.event_type == "http_request":
             if ev.status in ("401", "403", "404"):
                 http_errors[ev.src_ip].append(ev)
+            elif len(ev.status) == 3 and ev.status.startswith("5"):
+                server_errors[ev.host].append(ev)
             # Any status counts: a 200 on /.env is worse than a 404.
             if (probed := sensitive_path_probe(ev.target)) is not None:
                 path_probes[ev.src_ip].append((probed, ev))
@@ -535,5 +541,36 @@ def detect_alerts(
                 )
             )
 
-    alerts.sort(key=lambda a: (-SEVERITY_RANK[a.severity], a.rule_id, a.src_ip))
+    # LS010: 5xx bursts per virtual host (upstream down or overwhelmed)
+    for host, errors in server_errors.items():
+        window = cfg.window_seconds or cfg.http_5xx_window_seconds
+        burst = _densest_window(errors, window)
+        if len(burst) >= cfg.http_5xx_threshold:
+            clients = Counter(e.src_ip for e in burst)
+            statuses = Counter(e.status for e in burst)
+            breakdown = ", ".join(f"{n}x {code}" for code, n in sorted(statuses.items()))
+            top_ip, top_count = clients.most_common(1)[0]
+            service = host or "unknown host"
+            alerts.append(
+                Alert(
+                    rule_id="LS010",
+                    severity=Severity.MEDIUM,
+                    source="caddy",
+                    title="Upstream HTTP 5xx error burst",
+                    src_ip=top_ip if len(clients) == 1 else "multiple",
+                    evidence_count=len(burst),
+                    detail=(
+                        f"{len(burst)} server errors on {service} ({breakdown}) from "
+                        f"{len(clients)} client(s); busiest {top_ip} with {top_count}."
+                    ),
+                    mitre_technique="T1499 (Endpoint Denial of Service)",
+                    nis2_reference="NIS2 Art. 21(2)(c) - Business continuity",
+                    recommended_action=f"Check the upstream of {service} and its request load.",
+                    resource=service,
+                )
+            )
+
+    alerts.sort(
+        key=lambda a: (-SEVERITY_RANK[a.severity], a.rule_id, a.src_ip, a.resource)
+    )
     return alerts
