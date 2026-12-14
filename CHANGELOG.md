@@ -1,11 +1,16 @@
 # Changelog
 
 ## [Unreleased]
+
+## [1.4.0] - 2026-12-14
 ### Added
+- **Per-rule metrics:** `/metrics` and `/metrics/prometheus` report all of `LS001`-`LS011` from the start, including rules that have not fired.
 - **LS011** (`HIGH`, `MITRE T1110.003` / `NIS2 Art. 21(2)(b)`): OpenSSH password spraying or user enumeration, `ssh_spray_user_threshold` (default 5) or more distinct usernames in failed logins from one IP, honouring `window_seconds` and the allowlist. `LS001` is unchanged.
 - **`--format html`:** self-contained incident report with severity counts, alerts, MITRE ATT&CK and NIS2 mapping and the optional AI triage. All values are HTML-escaped and a restrictive Content-Security-Policy is set.
 ### Changed
 - `GET /rules` lists 11 rules.
+- **Breaking for dashboards:** the Prometheus label of `log_sentinel_alerts_by_rule_total` is now `rule` (was `rule_id`). Update queries and alert rules that filter or group by it.
+- Version bumped to 1.4.0.
 ### Fixed
 - **SSH source attribution (security):** a user name such as `x from 198.51.100.7` made a failed login count against that address, allowing another host to be framed or an allowlisted address to be impersonated (`LS001`, `LS002`, `LS011`). The address is now the one sshd appends, only the first program tag of a line is honoured, certificate key IDs are ignored and user names containing spaces are parsed.
 - **OpenSSH 9.8+:** lines logged by `sshd-session` and `sshd-auth` were ignored, so SSH rules saw no events on recent distributions.

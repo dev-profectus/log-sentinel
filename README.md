@@ -85,6 +85,16 @@ LOG_SENTINEL_API_KEY="your-random-secret" uvicorn log_sentinel.api:app --host 12
 
 ---
 
+### Metrics
+
+`GET /metrics` returns JSON counters and `GET /metrics/prometheus` the same values in Prometheus text format. Both include one alert counter per rule, `LS001` to `LS011`, starting at 0 and reset when the service restarts:
+
+```text
+log_sentinel_alerts_by_rule_total{rule="LS001"} 3
+```
+
+The counters hold no addresses, user names or log lines. The two endpoints do not require the API key.
+
 ## Development & Testing
 
 ```bash
