@@ -115,6 +115,9 @@ RULES_CATALOG: list[dict[str, str]] = [
     },
 ]
 
+# Every catalogued rule is exposed from the start, so scrapers see a 0 before the first alert.
+_METRICS["alerts_by_rule"].update({rule["rule_id"]: 0 for rule in RULES_CATALOG})
+
 
 class AnalyzeRequest(BaseModel):
     """Payload accepted by POST /analyze."""
@@ -205,7 +208,7 @@ def prometheus_metrics() -> PlainTextResponse:
         "# TYPE log_sentinel_alerts_by_rule_total counter",
     ]
     for rule_id, count in by_rule:
-        lines.append(f'log_sentinel_alerts_by_rule_total{{rule_id="{rule_id}"}} {count}')
+        lines.append(f'log_sentinel_alerts_by_rule_total{{rule="{rule_id}"}} {count}')
     lines.append("")
     return PlainTextResponse(
         "\n".join(lines),
