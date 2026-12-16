@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
+from collections import Counter
 from pathlib import Path
 
 from log_sentinel import __version__
@@ -15,10 +17,6 @@ from log_sentinel.models import AnalysisReport, Severity
 from log_sentinel.ollama_client import OllamaError, summarize_alerts
 from log_sentinel.parsers import parse_log_file
 from log_sentinel.sarif import report_to_sarif
-
-
-def _md_escape(text: str) -> str:
-    return text.replace("|", "\\|").replace("\r", " ").replace("\n", " ")
 
 
 def format_text_report(report: AnalysisReport, ai_summary: str | None = None) -> str:
@@ -45,29 +43,59 @@ def format_text_report(report: AnalysisReport, ai_summary: str | None = None) ->
     return "\n".join(lines)
 
 
+# Characters that would end a table cell, start formatting or open an HTML tag.
+_MARKDOWN_ESCAPES = str.maketrans(
+    {c: f"\\{c}" for c in "\\`*_[]|~"} | {"&": "&amp;", "<": "&lt;", ">": "&gt;"}
+)
+
+
+def _one_line(text: str) -> str:
+    return "".join(ch if ch.isprintable() else " " for ch in text)
+
+
+def _md_escape(text: str) -> str:
+    """Make log-derived text safe inside a table cell of a ticket or Job Summary."""
+    # The zero-width space stops a user name such as "@someone" from notifying that account.
+    return _one_line(text).translate(_MARKDOWN_ESCAPES).replace("@", "@​")
+
+
+def _fenced(text: str) -> list[str]:
+    """Quote model output verbatim: it is derived from logs, so no link or image may render."""
+    longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
+    fence = "`" * max(3, longest + 1)
+    return [f"{fence}text", text.strip(), fence]
+
+
 def format_markdown_report(report: AnalysisReport, ai_summary: str | None = None) -> str:
-    """Render GitHub-Flavored Markdown table for incident tickets and CI summaries."""
+    """Render a GitHub-Flavored Markdown report for incident tickets and CI summaries."""
+    target = _one_line(report.target).replace("`", "'")
+    counts = Counter(a.severity for a in report.alerts)
     lines = [
-        f"## log-sentinel Report: `{_md_escape(report.target)}`",
+        f"## log-sentinel Report: `{target}`",
         "",
         f"Events parsed: **{report.events_parsed}** | Alerts: **{len(report.alerts)}**",
+        "",
+        " · ".join(f"**{s.value}** {counts[s]}" for s in reversed(Severity)),
         "",
     ]
     if not report.alerts:
         lines.append("No suspicious patterns detected.")
         return "\n".join(lines)
 
-    lines.append("| Severity | Rule | Source | Src IP | Evidence | MITRE | NIS2 |")
-    lines.append("| :--- | :--- | :--- | :--- | ---: | :--- | :--- |")
+    lines.append("| Rule ID | MITRE | Severity | Count | Description |")
+    lines.append("| :--- | :--- | :--- | ---: | :--- |")
     for a in report.alerts:
+        resource = f", resource {a.resource}" if a.resource else ""
+        description = (
+            f"{a.title}: {a.detail} Source: {a.src_ip} ({a.source}){resource}. {a.nis2_reference}"
+        )
         lines.append(
-            f"| `{a.severity.value}` | `{a.rule_id}` | `{a.source}` | "
-            f"`{_md_escape(a.src_ip)}` | {a.evidence_count} | "
-            f"{_md_escape(a.mitre_technique)} | {_md_escape(a.nis2_reference)} |"
+            f"| {a.rule_id} | {_md_escape(a.mitre_technique)} | {a.severity.value} | "
+            f"{a.evidence_count} | {_md_escape(description)} |"
         )
 
     if ai_summary:
-        lines.extend(["", "### Local Ollama AI Triage", "", ai_summary.strip()])
+        lines.extend(["", "### Local Ollama AI Triage", "", *_fenced(ai_summary)])
 
     return "\n".join(lines)
 

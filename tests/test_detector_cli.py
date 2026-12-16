@@ -131,7 +131,7 @@ def test_cli_markdown_output_and_allowlist(tmp_path, capsys) -> None:
     rc = main([str(sample), "--format", "markdown", "--fail-on", "none"])
     out = capsys.readouterr().out
     assert rc == 0
-    assert "| `HIGH` | `LS001` |" in out
+    assert "| LS001 | T1110 (Brute Force) | HIGH | 5 |" in out
 
     rc_allow = main([str(sample), "--allowlist", "198.51.100.70", "--fail-on", "high"])
     assert rc_allow == 0
@@ -149,7 +149,7 @@ def test_cli_writes_report_to_output_file(tmp_path: Path) -> None:
     rc = main([str(sample), "--format", "markdown", "--output", str(out_file), "--fail-on", "none"])
     assert rc == 0
     assert out_file.is_file()
-    assert "| `HIGH` | `LS001` |" in out_file.read_text(encoding="utf-8")
+    assert "| LS001 | T1110 (Brute Force) | HIGH | 5 |" in out_file.read_text(encoding="utf-8")
 
 
 def test_ls002_requires_failures_before_accepted_within_window() -> None:
