@@ -74,6 +74,12 @@ log-sentinel /var/log/caddy/access.log --source caddy --format sarif -o log-sent
 log-sentinel /var/log/auth.log --format html -o incident.html --fail-on none
 ```
 
+### Markdown for CI Step Summaries
+```bash
+log-sentinel auth.log --format markdown >> "$GITHUB_STEP_SUMMARY"
+```
+Counts per severity and one table row per alert (rule, MITRE ATT&CK, severity, evidence count and description). Text taken from the logs is escaped, so it cannot break the table, add HTML or links, or mention accounts. The exit code follows `--fail-on`, and the summary is written even when the step fails.
+
 ### Sliding Time Windows, Allowlists & Optional API Key
 ```bash
 # Correlate bursts within a 5-minute window, ignore trusted VPN CIDR, export Markdown

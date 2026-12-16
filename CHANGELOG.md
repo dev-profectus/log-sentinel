@@ -1,6 +1,10 @@
 # Changelog
 
 ## [Unreleased]
+### Changed
+- **`--format markdown`:** adds counts per severity, and the table columns are now `Rule ID`, `MITRE`, `Severity`, `Count` and `Description` (with the evidence detail, source and NIS2 reference).
+### Fixed
+- **Markdown injection (security):** log-derived text (user names, paths, domains) and the AI summary can no longer add HTML, links, images or mentions to the report.
 
 ## [1.4.0] - 2026-12-14
 ### Added
