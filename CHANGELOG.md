@@ -5,6 +5,11 @@
 - **`--format markdown`:** adds counts per severity, and the table columns are now `Rule ID`, `MITRE`, `Severity`, `Count` and `Description` (with the evidence detail, source and NIS2 reference).
 ### Fixed
 - **Markdown injection (security):** log-derived text (user names, paths, domains) and the AI summary can no longer add HTML, links, images or mentions to the report.
+### Tests
+- `--format markdown` edge cases: no alerts or events, all four severities mixed, Unicode, tabs, NUL, ANSI escapes, Unicode line separators, non-UTF-8 bytes, very long details and the `resource` field.
+- Injection suite for the Markdown and HTML reports: 16 payloads (script, event handlers, `javascript:` and image links, autolinks, comments, closing tags, encoded entities, newline row/heading injection, fence breakouts, mentions) in every log-derived field and the AI summary, plus an end-to-end run from a hostile log.
+### Docs
+- README shows the real `--format markdown` output for `examples/sample_mixed.log`; the allowlist example uses a private CIDR.
 
 ## [1.4.0] - 2026-12-14
 ### Added

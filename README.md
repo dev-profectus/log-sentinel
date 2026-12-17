@@ -78,12 +78,29 @@ log-sentinel /var/log/auth.log --format html -o incident.html --fail-on none
 ```bash
 log-sentinel auth.log --format markdown >> "$GITHUB_STEP_SUMMARY"
 ```
-Counts per severity and one table row per alert (rule, MITRE ATT&CK, severity, evidence count and description). Text taken from the logs is escaped, so it cannot break the table, add HTML or links, or mention accounts. The exit code follows `--fail-on`, and the summary is written even when the step fails.
+
+Output for [`examples/sample_mixed.log`](examples/sample_mixed.log) (`log-sentinel examples/sample_mixed.log --format markdown`):
+
+```markdown
+## log-sentinel Report: `examples/sample_mixed.log`
+
+Events parsed: **10** | Alerts: **2**
+
+**CRITICAL** 0 · **HIGH** 1 · **MEDIUM** 1 · **LOW** 0
+
+| Rule ID | MITRE | Severity | Count | Description |
+| :--- | :--- | :--- | ---: | :--- |
+| LS001 | T1110 (Brute Force) | HIGH | 5 | SSH brute-force attempt detected: 5 failed SSH logins targeting: admin, deploy, root, ubuntu. Source: 198.51.100.77 (ssh). NIS2 Art. 21(2)(b) - Incident handling |
+| LS003 | T1046 (Network Service Discovery) | MEDIUM | 5 | Host firewall port scan detected: 5 distinct blocked ports probed (TCP/22, TCP/3306, TCP/443, TCP/80, TCP/8080). Source: 203.0.113.42 (ufw). NIS2 Art. 21(2)(b) - Network monitoring |
+```
+
+With no alerts the table is replaced by `No suspicious patterns detected.` and every count is 0.
+Counts per severity and one table row per alert (rule, MITRE ATT&CK, severity, evidence count and description). Text taken from the logs is escaped, so it cannot break the table, add HTML or links, or mention accounts. Control characters become spaces, so a log line cannot add rows or headings; the AI triage is quoted in a code block that it cannot close. The exit code follows `--fail-on`, and the summary is written even when the step fails.
 
 ### Sliding Time Windows, Allowlists & Optional API Key
 ```bash
-# Correlate bursts within a 5-minute window, ignore trusted VPN CIDR, export Markdown
-log-sentinel /var/log/auth.log --window-seconds 300 --allowlist 100.64.0.0/10 --format markdown
+# Correlate bursts within a 5-minute window, ignore a trusted VPN CIDR, export Markdown
+log-sentinel /var/log/auth.log --window-seconds 300 --allowlist 10.8.0.0/24 --format markdown
 
 # Optional API Key enforcement on POST /analyze
 LOG_SENTINEL_API_KEY="your-random-secret" uvicorn log_sentinel.api:app --host 127.0.0.1 --port 8000
@@ -109,3 +126,5 @@ pytest -v
 ruff check src/ tests/
 bandit -r src/ -ll
 ```
+
+The Markdown and HTML reports have their own suites: `tests/test_markdown_report.py`, `tests/test_markdown_edge_cases.py` (empty reports, mixed severities, control and non-UTF-8 characters) and `tests/test_report_injection.py` (HTML, links, images, mentions, entities and fence breakouts in every log-derived field, for both formats).
