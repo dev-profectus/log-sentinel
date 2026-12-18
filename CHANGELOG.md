@@ -1,11 +1,18 @@
 # Changelog
 
 ## [Unreleased]
+### Security
+- Every API response, 401/404/422 included, carries `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` and `Cross-Origin-Resource-Policy: same-origin`.
 ### Changed
 - **`--format markdown`:** adds counts per severity, and the table columns are now `Rule ID`, `MITRE`, `Severity`, `Count` and `Description` (with the evidence detail, source and NIS2 reference).
 ### Fixed
+- **One deeply nested JSON line** (`[[[[…`, within the 16 KiB line limit) aborted the whole analysis with `RecursionError` (CLI traceback, API 500); it is now skipped.
+- **`NaN`, `Infinity` and boolean Caddy `ts` values** became timestamps; `NaN` stopped the sliding windows from moving on, so unrelated events counted as one burst. They are now unknown.
+- **`X-API-Key` with non-ASCII bytes** made `/analyze` fail with 500 instead of 401; keys are compared as bytes, and a non-ASCII configured key works.
+- **CLI I/O errors:** an unreadable log or an unwritable `-o` path raised a traceback (exit 1, read as "alerts found" by `--fail-on`); both now print an error and exit 2.
 - **Markdown injection (security):** log-derived text (user names, paths, domains) and the AI summary can no longer add HTML, links, images or mentions to the report.
 ### Tests
+- Robustness: deeply nested JSON, odd and future timestamps in every report format, linear-time parsing of hostile SSH/sudo/PAM lines, a 20 MB line, empty/binary/Latin-1 logs, unreadable files, API key encodings and security headers.
 - `--format markdown` edge cases: no alerts or events, all four severities mixed, Unicode, tabs, NUL, ANSI escapes, Unicode line separators, non-UTF-8 bytes, very long details and the `resource` field.
 - Injection suite for the Markdown and HTML reports: 16 payloads (script, event handlers, `javascript:` and image links, autolinks, comments, closing tags, encoded entities, newline row/heading injection, fence breakouts, mentions) in every log-derived field and the AI summary, plus an end-to-end run from a hostile log.
 ### Docs
