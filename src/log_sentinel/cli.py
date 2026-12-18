@@ -198,7 +198,12 @@ def main(argv: list[str] | None = None) -> int:
         allowlist=allow_tuple,
     )
 
-    events = parse_log_file(args.target, source=args.source)
+    try:
+        events = parse_log_file(args.target, source=args.source)
+    except OSError as exc:
+        # Exit 2, not a traceback (exit 1 would read as "alerts found" under --fail-on).
+        print(f"Error: Cannot read log file {args.target}: {exc.strerror or exc}", file=sys.stderr)
+        return 2
     alerts = detect_alerts(events, thresholds=thresholds)
     report = AnalysisReport(
         target=str(args.target),
@@ -235,8 +240,12 @@ def main(argv: list[str] | None = None) -> int:
         rendered = format_text_report(report, ai_summary=ai_summary)
 
     if args.output is not None:
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(rendered + "\n", encoding="utf-8")
+        try:
+            args.output.parent.mkdir(parents=True, exist_ok=True)
+            args.output.write_text(rendered + "\n", encoding="utf-8")
+        except OSError as exc:
+            print(f"Error: Cannot write {args.output}: {exc.strerror or exc}", file=sys.stderr)
+            return 2
     else:
         print(rendered)
 
