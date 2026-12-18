@@ -6,9 +6,10 @@ import hmac
 import os
 import threading
 from collections import Counter
+from collections.abc import Awaitable, Callable
 from typing import Annotated, Any, Literal
 
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field, field_validator
 
@@ -25,6 +26,26 @@ app = FastAPI(
     version=__version__,
     description="Deterministic log analysis (SSH, UFW, Caddy, AdGuard) with optional Ollama AI.",
 )
+
+# Analyses echo log content (IPs, user names, URIs): never cache them, never sniff or frame.
+SECURITY_HEADERS = {
+    "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Cross-Origin-Resource-Policy": "same-origin",
+}
+
+
+@app.middleware("http")
+async def _security_headers(
+    request: Request, call_next: Callable[[Request], Awaitable[Response]]
+) -> Response:
+    response = await call_next(request)
+    for name, value in SECURITY_HEADERS.items():
+        response.headers.setdefault(name, value)
+    return response
+
 
 _METRICS_LOCK = threading.Lock()
 _METRICS: dict[str, Any] = {
