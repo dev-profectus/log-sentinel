@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
@@ -126,10 +127,14 @@ def _normalize_client_ip(raw_ip: str) -> str:
 
 
 def _extract_json_timestamp(obj: dict[str, Any]) -> float | None:
-    """Extract numeric (Caddy ts) or ISO-8601 (AdGuard T) timestamps."""
+    """Extract numeric (Caddy ts) or ISO-8601 (AdGuard T) timestamps.
+
+    NaN, infinities and booleans are unknown: NaN never compares greater than the window,
+    so a single one kept the sliding windows from ever moving on.
+    """
     ts_val = obj.get("ts")
-    if isinstance(ts_val, (int, float)):
-        return float(ts_val)
+    if isinstance(ts_val, (int, float)) and not isinstance(ts_val, bool):
+        return float(ts_val) if math.isfinite(ts_val) else None
     iso_val = obj.get("T")
     if isinstance(iso_val, str) and iso_val:
         try:
