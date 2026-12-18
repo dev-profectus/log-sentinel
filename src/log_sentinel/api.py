@@ -140,7 +140,10 @@ def _check_api_key(provided: str | None) -> None:
     expected = os.getenv("LOG_SENTINEL_API_KEY", "").strip()
     if not expected:
         return
-    if not provided or not hmac.compare_digest(provided, expected):
+    # compare_digest() rejects str with non-ASCII characters (TypeError, a 500): compare the
+    # raw header bytes (Starlette decodes headers as latin-1) with the UTF-8 configured key.
+    received = provided.encode("latin-1", "replace") if provided else b""
+    if not received or not hmac.compare_digest(received, expected.encode("utf-8")):
         raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key.")
 
 
