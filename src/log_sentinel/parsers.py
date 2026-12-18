@@ -241,7 +241,8 @@ def parse_json_line(line: str, expected_source: str = "auto") -> LogEvent | None
         return None
     try:
         obj = json.loads(stripped)
-    except json.JSONDecodeError:
+    except (ValueError, RecursionError):
+        # ValueError covers JSONDecodeError; deep nesting ("[[[[...") fits in one line.
         return None
     if not isinstance(obj, dict):
         return None
