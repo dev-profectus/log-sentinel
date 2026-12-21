@@ -36,6 +36,7 @@ class DetectionThresholds:
     ssh_spray_user_threshold: int = 5
     http_enum_path_threshold: int = 15
     http_secret_served_threshold: int = 1
+    ssh_root_login_threshold: int = 1
     window_seconds: int | None = None
     allowlist: tuple[str, ...] = ()
 
@@ -306,7 +307,7 @@ def detect_alerts(
     events: list[LogEvent],
     thresholds: DetectionThresholds | None = None,
 ) -> list[Alert]:
-    """Run deterministic security rules LS001-LS013 against parsed log events."""
+    """Run deterministic security rules LS001-LS014 against parsed log events."""
     cfg = thresholds or DetectionThresholds()
     allow_nets = _compile_allowlist(cfg.allowlist)
     alerts: list[Alert] = []
@@ -323,6 +324,7 @@ def detect_alerts(
     server_errors: dict[str, list[LogEvent]] = defaultdict(list)
     not_found_paths: dict[str, list[LogEvent]] = defaultdict(list)
     secrets_served: dict[str, list[tuple[str, LogEvent]]] = defaultdict(list)
+    root_logins: dict[str, list[LogEvent]] = defaultdict(list)
 
     for idx, ev in enumerate(events):
         if _is_allowlisted(ev.src_ip, allow_nets):
@@ -331,6 +333,8 @@ def detect_alerts(
             ssh_fails[ev.src_ip].append((idx, ev))
         elif ev.event_type == "ssh_accepted":
             ssh_accepts[ev.src_ip].append((idx, ev))
+            if ev.target.lower() == "root":
+                root_logins[ev.src_ip].append(ev)
         elif ev.event_type == "ufw_block":
             ufw_blocks[ev.src_ip].append(ev)
         elif ev.event_type == "http_request":
@@ -661,6 +665,29 @@ def detect_alerts(
                     recommended_action=(
                         "Stop serving the file now, then rotate every secret it held "
                         f"and review what {ip} fetched."
+                    ),
+                )
+            )
+
+    # LS014: direct root login over SSH. Accepted logins are normally routine, so this is a
+    # policy breach on its own, with or without earlier failures (LS002 covers those).
+    for ip, logins in root_logins.items():
+        burst = _densest_window(logins, cfg.window_seconds)
+        if len(burst) >= cfg.ssh_root_login_threshold:
+            alerts.append(
+                Alert(
+                    rule_id="LS014",
+                    severity=Severity.HIGH,
+                    source="ssh",
+                    title="Direct root login over SSH",
+                    src_ip=ip,
+                    evidence_count=len(burst),
+                    detail=f"{len(burst)} accepted SSH login(s) as 'root'.",
+                    mitre_technique="T1078.003 (Valid Accounts: Local Accounts)",
+                    nis2_reference="NIS2 Art. 21(2)(i) - Access control policies",
+                    recommended_action=(
+                        "Set 'PermitRootLogin no', log in as a named user and use sudo; "
+                        f"confirm {ip} was expected."
                     ),
                 )
             )

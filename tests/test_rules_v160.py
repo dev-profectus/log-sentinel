@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 
 import pytest
 
@@ -176,4 +177,75 @@ def test_ls013_reaches_sarif_as_an_error() -> None:
     run = sarif_run([caddy("/.env", status=200)], "LS013")
     rules = {r["id"]: r for r in run["tool"]["driver"]["rules"]}
     assert rules["LS013"]["properties"]["security-severity"] == "9.5"
+    assert {r["level"] for r in run["results"]} == {"error"}
+
+
+# --- LS014: direct root login over SSH -------------------------------------------------------
+
+
+def accepted(user: str, seconds: int = 0, ip: str = ATTACKER, method: str = "publickey") -> str:
+    stamp = datetime.fromtimestamp(BASE_TS + seconds, tz=UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return f"{stamp} host sshd[100]: Accepted {method} for {user} from {ip} port 4000 ssh2"
+
+
+@pytest.mark.parametrize("method", ["publickey", "password", "keyboard-interactive/pam"])
+def test_ls014_fires_on_any_accepted_root_login(method: str) -> None:
+    (alert,) = rule_alerts([accepted("root", method=method)], "LS014")
+    assert alert.severity is Severity.HIGH
+    assert alert.source == "ssh"
+    assert alert.src_ip == ATTACKER
+    assert alert.evidence_count == 1
+    assert alert.mitre_technique.startswith("T1078.003")
+    assert alert.nis2_reference.startswith("NIS2 Art. 21(2)(i)")
+    assert "'root'" in alert.detail
+
+
+def test_ls014_ignores_other_accounts_and_failed_root_logins() -> None:
+    named = [accepted(u, i) for i, u in enumerate(["deploy", "admin", "rootless", "toor", "root2"])]
+    assert rule_alerts(named, "LS014") == []
+    failed = f"2025-12-01T12:00:00Z sshd[1]: Failed password for root from {ATTACKER} port 1 ssh2"
+    assert rule_alerts([failed] * 20, "LS014") == []
+
+
+def test_ls014_matches_the_account_name_whatever_its_case() -> None:
+    assert rule_alerts([accepted("ROOT")], "LS014")
+    assert rule_alerts([accepted("Root")], "LS014")
+
+
+def test_ls014_counts_per_source_and_stands_beside_ls002() -> None:
+    lines = [accepted("root", 1), accepted("root", 2), accepted("root", 3, ip=OTHER)]
+    alerts = {a.src_ip: a for a in rule_alerts(lines, "LS014")}
+    assert alerts[ATTACKER].evidence_count == 2
+    assert alerts[OTHER].evidence_count == 1
+    failures = [
+        f"2025-12-01T12:00:0{i}Z host sshd[1]: Failed password for root from {ATTACKER} port 1 ssh2"
+        for i in range(4)
+    ]
+    found = {a.rule_id for a in detect_alerts(parse_lines(failures + [accepted("root", 30)]))}
+    assert {"LS002", "LS014"} <= found
+
+
+def test_ls014_honours_window_threshold_and_allowlist() -> None:
+    lines = [accepted("root", i * 600) for i in range(3)]
+    assert rule_alerts(lines, "LS014", window_seconds=300)[0].evidence_count == 1
+    assert rule_alerts(lines, "LS014", window_seconds=1300)[0].evidence_count == 3
+    assert rule_alerts(lines, "LS014", ssh_root_login_threshold=2, window_seconds=300) == []
+    assert rule_alerts(lines, "LS014", ssh_root_login_threshold=3)
+    assert rule_alerts(lines, "LS014", allowlist=("203.0.113.0/24",)) == []
+
+
+def test_ls014_cannot_be_framed_through_the_user_field() -> None:
+    # The account is read from the accepted line only; a name that merely mentions root,
+    # or another address, does not attribute a login to someone else.
+    line = f"2025-12-01T12:00:00Z sshd[1]: Accepted password for deploy from {OTHER} port 1 ssh2"
+    framed = line.replace("deploy", f"root from {ATTACKER}")
+    assert all(a.src_ip != ATTACKER for a in detect_alerts(parse_lines([framed])))
+
+
+def test_ls014_reaches_sarif_as_an_error() -> None:
+    alerts = [a for a in detect_alerts(parse_lines([accepted("root")])) if a.rule_id == "LS014"]
+    report = AnalysisReport(target="auth.log", events_parsed=1, alerts=alerts)
+    run = report_to_sarif(report)["runs"][0]
+    rules = {r["id"]: r for r in run["tool"]["driver"]["rules"]}
+    assert rules["LS014"]["properties"]["security-severity"] == "8.0"
     assert {r["level"] for r in run["results"]} == {"error"}

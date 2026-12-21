@@ -11,7 +11,7 @@ from log_sentinel.api import RULES_CATALOG, app
 
 client = TestClient(app)
 
-RULE_IDS = [f"LS{n:03d}" for n in range(1, 14)]
+RULE_IDS = [f"LS{n:03d}" for n in range(1, 15)]
 SAMPLE_RE = re.compile(r'log_sentinel_alerts_by_rule_total\{rule="(LS\d{3})"\} (\d+)')
 # Documentation address (RFC 5737) and a user name that must never reach the metrics.
 SOURCE_IP = "198.51.100.33"

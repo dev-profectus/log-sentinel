@@ -172,7 +172,9 @@ def test_ls002_requires_failures_before_accepted_within_window() -> None:
         "Dec 01 01:00:03 srv sshd[13]: Failed password for root from 198.51.100.13 port 40003",
         "Dec 01 06:00:00 srv sshd[14]: Accepted publickey for root from 198.51.100.13 port 40004",
     ]
-    assert [a.rule_id for a in detect_alerts(parse_lines(far_lines), thresholds=cfg)] == []
+    found = [a.rule_id for a in detect_alerts(parse_lines(far_lines), thresholds=cfg)]
+    # The accepted root login is a policy breach of its own (LS014), but no compromise (LS002).
+    assert found == ["LS014"]
 
 
 def test_ls003_not_masked_by_single_port_spam_and_untimed_does_not_bypass_window() -> None:
