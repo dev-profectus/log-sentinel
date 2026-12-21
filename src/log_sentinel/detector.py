@@ -7,7 +7,7 @@ import math
 import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from urllib.parse import unquote
 
 from log_sentinel.models import SEVERITY_RANK, Alert, LogEvent, Severity
@@ -34,6 +34,7 @@ class DetectionThresholds:
     # LS010 is about bursts, so it stays windowed even when no global window is set.
     http_5xx_window_seconds: int = 300
     ssh_spray_user_threshold: int = 5
+    http_enum_path_threshold: int = 15
     window_seconds: int | None = None
     allowlist: tuple[str, ...] = ()
 
@@ -300,7 +301,7 @@ def detect_alerts(
     events: list[LogEvent],
     thresholds: DetectionThresholds | None = None,
 ) -> list[Alert]:
-    """Run deterministic security rules LS001-LS011 against parsed log events."""
+    """Run deterministic security rules LS001-LS012 against parsed log events."""
     cfg = thresholds or DetectionThresholds()
     allow_nets = _compile_allowlist(cfg.allowlist)
     alerts: list[Alert] = []
@@ -315,6 +316,7 @@ def detect_alerts(
     exploit_hits: dict[str, list[tuple[set[str], LogEvent]]] = defaultdict(list)
     dns_tunnels: dict[tuple[str, str], list[LogEvent]] = defaultdict(list)
     server_errors: dict[str, list[LogEvent]] = defaultdict(list)
+    not_found_paths: dict[str, list[LogEvent]] = defaultdict(list)
 
     for idx, ev in enumerate(events):
         if _is_allowlisted(ev.src_ip, allow_nets):
@@ -328,6 +330,10 @@ def detect_alerts(
         elif ev.event_type == "http_request":
             if ev.status in ("401", "403", "404"):
                 http_errors[ev.src_ip].append(ev)
+                if ev.status == "404":
+                    # Keyed by path alone, so that '?x=1' and '?x=2' are one resource.
+                    path = ev.target.split("?", 1)[0].split("#", 1)[0]
+                    not_found_paths[ev.src_ip].append(replace(ev, target=path))
             elif len(ev.status) == 3 and ev.status.startswith("5"):
                 server_errors[ev.host].append(ev)
             # Any status counts: a 200 on /.env is worse than a 404.
@@ -596,6 +602,29 @@ def detect_alerts(
                     recommended_action=(
                         f"Block {ip} and confirm none of the targeted accounts allows passwords."
                     ),
+                )
+            )
+
+    # LS012: path enumeration (directory brute-forcing). LS004 counts error responses; this
+    # counts different missing paths, so one broken link requested often never matches.
+    for ip, misses in not_found_paths.items():
+        burst = _densest_distinct_target_window(misses, cfg.window_seconds)
+        paths = sorted({e.target for e in burst})
+        if len(paths) >= cfg.http_enum_path_threshold:
+            alerts.append(
+                Alert(
+                    rule_id="LS012",
+                    severity=Severity.MEDIUM,
+                    source="caddy",
+                    title="Web path enumeration (directory brute-forcing)",
+                    src_ip=ip,
+                    evidence_count=len(burst),
+                    detail=(
+                        f"{len(paths)} distinct paths answered 404 (e.g. {', '.join(paths[:4])})."
+                    ),
+                    mitre_technique="T1595.003 (Active Scanning: Wordlist Scanning)",
+                    nis2_reference="NIS2 Art. 21(2)(b) - Incident handling",
+                    recommended_action=f"Rate-limit or block {ip} at Caddy; review exposed hosts.",
                 )
             )
 

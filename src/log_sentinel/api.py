@@ -134,6 +134,13 @@ RULES_CATALOG: list[dict[str, str]] = [
         "mitre_technique": "T1110.003 (Password Spraying)",
         "nis2_reference": "NIS2 Art. 21(2)(b)",
     },
+    {
+        "rule_id": "LS012",
+        "severity": "MEDIUM",
+        "source": "caddy",
+        "mitre_technique": "T1595.003 (Active Scanning: Wordlist Scanning)",
+        "nis2_reference": "NIS2 Art. 21(2)(b)",
+    },
 ]
 
 # Every catalogued rule is exposed from the start, so scrapers see a 0 before the first alert.
@@ -245,7 +252,7 @@ def analyze(
     req: AnalyzeRequest,
     x_api_key: Annotated[str | None, Header()] = None,
 ) -> dict[str, Any]:
-    """Parse raw logs, run deterministic rules LS001-LS011, and optionally triage via Ollama."""
+    """Parse raw logs, run deterministic rules LS001-LS012, and optionally triage via Ollama."""
     _check_api_key(x_api_key)
 
     thresholds = DetectionThresholds(
