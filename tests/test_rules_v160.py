@@ -92,11 +92,88 @@ def test_ls012_complements_ls004_and_survives_hostile_paths() -> None:
     assert len(alert.detail) < 400
 
 
-@pytest.mark.parametrize("rule_id", ["LS012"])
-def test_new_rules_reach_sarif(rule_id: str) -> None:
-    alerts = [a for a in detect_alerts(parse_lines(misses(15))) if a.rule_id == rule_id]
-    report = AnalysisReport(target="access.log", events_parsed=15, alerts=alerts)
-    run = report_to_sarif(report)["runs"][0]
+def sarif_run(lines: list[str], rule_id: str) -> dict:
+    alerts = [a for a in detect_alerts(parse_lines(lines)) if a.rule_id == rule_id]
+    report = AnalysisReport(target="access.log", events_parsed=len(lines), alerts=alerts)
+    return report_to_sarif(report)["runs"][0]
+
+
+def test_ls012_reaches_sarif() -> None:
+    run = sarif_run(misses(15), "LS012")
     rules = {r["id"]: r for r in run["tool"]["driver"]["rules"]}
-    assert rules[rule_id]["properties"]["security-severity"] == "5.5"
+    assert rules["LS012"]["properties"]["security-severity"] == "5.5"
     assert {r["level"] for r in run["results"]} == {"warning"}
+
+
+# --- LS013: a secret path was served ---------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("uri", "path"),
+    [
+        ("/.env", "/.env"),
+        ("/app/.env.production", "/.env"),
+        ("/%2Eenv", "/.env"),
+        ("/.git/config", "/.git/"),
+        ("/site/.GIT/HEAD", "/.git/"),
+        ("/.aws/credentials", "/.aws/credentials"),
+    ],
+)
+@pytest.mark.parametrize("status", [200, 206])
+def test_ls013_fires_once_a_secret_is_served(uri: str, path: str, status: int) -> None:
+    (alert,) = rule_alerts([caddy(uri, status=status)], "LS013")
+    assert alert.severity is Severity.CRITICAL
+    assert alert.source == "caddy"
+    assert alert.src_ip == ATTACKER
+    assert alert.evidence_count == 1
+    assert alert.mitre_technique.startswith("T1552.001")
+    assert alert.nis2_reference.startswith("NIS2 Art. 23")
+    assert path in alert.detail
+    assert f"HTTP {status}" in alert.detail
+
+
+@pytest.mark.parametrize("status", [301, 304, 401, 403, 404, 405, 500])
+def test_ls013_ignores_answers_that_did_not_serve_the_file(status: int) -> None:
+    assert rule_alerts([caddy("/.env", status=status)], "LS013") == []
+    assert rule_alerts([caddy("/.git/config", status=status)], "LS013") == []
+
+
+@pytest.mark.parametrize(
+    "uri", ["/wp-login.php", "/xmlrpc.php", "/phpmyadmin/", "/actuator", "/server-status"]
+)
+def test_ls013_leaves_login_pages_to_ls007(uri: str) -> None:
+    # A login page that answers 200 is normal; only files that hold secrets count here.
+    assert rule_alerts([caddy(uri, status=200)] * 5, "LS013") == []
+
+
+@pytest.mark.parametrize("uri", ["/environment", "/docs/env", "/envelope.git", "/app.git"])
+def test_ls013_ignores_look_alikes(uri: str) -> None:
+    assert rule_alerts([caddy(uri, status=200)], "LS013") == []
+
+
+def test_ls013_joins_ls007_and_is_per_source() -> None:
+    uris = ["/.env", "/.git/HEAD", "/.aws/credentials"]
+    lines = [caddy(uri, BASE_TS + i, status=200) for i, uri in enumerate(uris)]
+    found = {a.rule_id for a in detect_alerts(parse_lines(lines))}
+    assert {"LS007", "LS013"} <= found
+    (alert,) = rule_alerts(lines, "LS013")
+    assert alert.evidence_count == 3
+    assert all(p in alert.detail for p in ("/.env", "/.git/", "/.aws/credentials"))
+    other = lines + [caddy("/.env", status=200, ip=OTHER)]
+    assert {a.src_ip for a in rule_alerts(other, "LS013")} == {ATTACKER, OTHER}
+
+
+def test_ls013_honours_window_threshold_and_allowlist() -> None:
+    lines = [caddy("/.env", BASE_TS + i * 600, status=200) for i in range(3)]
+    assert rule_alerts(lines, "LS013", window_seconds=300)[0].evidence_count == 1
+    assert rule_alerts(lines, "LS013", window_seconds=1300)[0].evidence_count == 3
+    assert rule_alerts(lines, "LS013", http_secret_served_threshold=2, window_seconds=300) == []
+    assert rule_alerts(lines, "LS013", http_secret_served_threshold=3)
+    assert rule_alerts(lines, "LS013", allowlist=("203.0.113.0/24",)) == []
+
+
+def test_ls013_reaches_sarif_as_an_error() -> None:
+    run = sarif_run([caddy("/.env", status=200)], "LS013")
+    rules = {r["id"]: r for r in run["tool"]["driver"]["rules"]}
+    assert rules["LS013"]["properties"]["security-severity"] == "9.5"
+    assert {r["level"] for r in run["results"]} == {"error"}

@@ -35,6 +35,7 @@ class DetectionThresholds:
     http_5xx_window_seconds: int = 300
     ssh_spray_user_threshold: int = 5
     http_enum_path_threshold: int = 15
+    http_secret_served_threshold: int = 1
     window_seconds: int | None = None
     allowlist: tuple[str, ...] = ()
 
@@ -72,6 +73,10 @@ def _is_allowlisted(ip_str: str, networks: list[IPNetwork]) -> bool:
     except ValueError:
         return False
     return any(addr in net for net in networks)
+
+
+# Probed paths whose content is a secret or the source tree: a 2xx answer means it was served.
+SECRET_PATHS: frozenset[str] = frozenset({"/.env", "/.git/", "/.aws/credentials"})
 
 
 def sensitive_path_probe(uri: str) -> str | None:
@@ -301,7 +306,7 @@ def detect_alerts(
     events: list[LogEvent],
     thresholds: DetectionThresholds | None = None,
 ) -> list[Alert]:
-    """Run deterministic security rules LS001-LS012 against parsed log events."""
+    """Run deterministic security rules LS001-LS013 against parsed log events."""
     cfg = thresholds or DetectionThresholds()
     allow_nets = _compile_allowlist(cfg.allowlist)
     alerts: list[Alert] = []
@@ -317,6 +322,7 @@ def detect_alerts(
     dns_tunnels: dict[tuple[str, str], list[LogEvent]] = defaultdict(list)
     server_errors: dict[str, list[LogEvent]] = defaultdict(list)
     not_found_paths: dict[str, list[LogEvent]] = defaultdict(list)
+    secrets_served: dict[str, list[tuple[str, LogEvent]]] = defaultdict(list)
 
     for idx, ev in enumerate(events):
         if _is_allowlisted(ev.src_ip, allow_nets):
@@ -339,6 +345,8 @@ def detect_alerts(
             # Any status counts: a 200 on /.env is worse than a 404.
             if (probed := sensitive_path_probe(ev.target)) is not None:
                 path_probes[ev.src_ip].append((probed, ev))
+                if probed in SECRET_PATHS and ev.status.startswith("2"):
+                    secrets_served[ev.src_ip].append((probed, ev))
             if families := exploit_payload_families(ev.uri or ev.target):
                 exploit_hits[ev.src_ip].append((families, ev))
         elif ev.event_type in ("dns_blocked", "dns_allowed"):
@@ -625,6 +633,35 @@ def detect_alerts(
                     mitre_technique="T1595.003 (Active Scanning: Wordlist Scanning)",
                     nis2_reference="NIS2 Art. 21(2)(b) - Incident handling",
                     recommended_action=f"Rate-limit or block {ip} at Caddy; review exposed hosts.",
+                )
+            )
+
+    # LS013: a secret path was answered with 2xx. LS007 counts probes; this is the one that
+    # worked, so a single request is enough.
+    for ip, served in secrets_served.items():
+        burst = _densest_window([ev for _, ev in served], cfg.window_seconds)
+        if len(burst) >= cfg.http_secret_served_threshold:
+            in_burst = {id(ev) for ev in burst}
+            paths = sorted({p for p, ev in served if id(ev) in in_burst})
+            statuses = sorted({ev.status for ev in burst})
+            alerts.append(
+                Alert(
+                    rule_id="LS013",
+                    severity=Severity.CRITICAL,
+                    source="caddy",
+                    title="Secret or source file served to a web client",
+                    src_ip=ip,
+                    evidence_count=len(burst),
+                    detail=(
+                        f"{len(burst)} request(s) for {', '.join(paths)} answered "
+                        f"HTTP {', '.join(statuses[:5])}."
+                    ),
+                    mitre_technique="T1552.001 (Unsecured Credentials: Credentials In Files)",
+                    nis2_reference="NIS2 Art. 23 - Early warning (24h)",
+                    recommended_action=(
+                        "Stop serving the file now, then rotate every secret it held "
+                        f"and review what {ip} fetched."
+                    ),
                 )
             )
 
