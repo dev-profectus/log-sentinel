@@ -1,6 +1,11 @@
 # Changelog
 
 ## [Unreleased]
+### Added
+- **LS012** (`MEDIUM`, `MITRE T1595.003` / `NIS2 Art. 21(2)(b)`): web path enumeration, `http_enum_path_threshold` (default 15) or more distinct paths answered `404` by one address; the query string is not part of the path.
+- **LS013** (`CRITICAL`, `MITRE T1552.001` / `NIS2 Art. 23`): `/.env`, `/.git/` or `/.aws/credentials` answered with `2xx`, `http_secret_served_threshold` (default 1) requests. Login pages such as `/wp-login.php` are left to `LS007`.
+- **LS014** (`HIGH`, `MITRE T1078.003` / `NIS2 Art. 21(2)(i)`): an accepted SSH login as `root`, `ssh_root_login_threshold` (default 1).
+- `/metrics`, `/metrics/prometheus` and `GET /rules` list `LS001` to `LS014`; the tests for the three rules are in `tests/test_rules_v160.py`.
 
 ## [1.5.0] - 2026-12-18
 ### Security
