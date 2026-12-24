@@ -1,6 +1,8 @@
 # Changelog
 
 ## [Unreleased]
+
+## [1.6.0] - 2026-12-24
 ### Added
 - **LS012** (`MEDIUM`, `MITRE T1595.003` / `NIS2 Art. 21(2)(b)`): web path enumeration, `http_enum_path_threshold` (default 15) or more distinct paths answered `404` by one address; the query string is not part of the path.
 - **LS013** (`CRITICAL`, `MITRE T1552.001` / `NIS2 Art. 23`): `/.env`, `/.git/` or `/.aws/credentials` answered with `2xx`, `http_secret_served_threshold` (default 1) requests. Login pages such as `/wp-login.php` are left to `LS007`.
