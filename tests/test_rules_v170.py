@@ -177,3 +177,44 @@ def test_ls009_ignores_ordinary_searches(uri: str) -> None:
 @pytest.mark.parametrize("unit", ["' or ", "' or 1=", "and sleep", "/**/", "';"])
 def test_ls009_sql_patterns_stay_fast_on_a_hostile_line(unit: str) -> None:
     assert best_time(hostile(unit)) < 0.010
+
+
+# --- LS009: script injection beyond "<script" ------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "/s?q=<img+src=x+onerror=alert(1)>",
+        "/s?q=%3Csvg%2Fonload%3Dalert(1)%3E",
+        "/s?q=<body+onload+=+go()>",
+        "/s?q=%22><input+autofocus+onfocus=x()>",
+        "/s?q=<iframe+src=//example.com>",
+        "/go?next=javascript:alert(document.cookie)",
+        "/go?next=JavaScript%3Avoid(0)",
+    ],
+)
+def test_ls009_flags_script_injection(uri: str) -> None:
+    (alert,) = rule_alerts([caddy(uri)], "LS009")
+    assert "script injection" in alert.detail
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "/s?onload=true",
+        "/s?onerror=retry",
+        "/s?q=a<b+and+online=yes",
+        "/s?q=<b>bold</b>",
+        "/s?q=javascript:+the+good+parts",
+        "/docs/javascript:guide",
+        "/s?q=iframe+sizing",
+    ],
+)
+def test_ls009_ignores_harmless_markup_words(uri: str) -> None:
+    assert rule_alerts([caddy(uri)], "LS009") == []
+
+
+@pytest.mark.parametrize("unit", ["<a", "<a ", "<a on", "<a/onload ", "=javascript:"])
+def test_ls009_script_patterns_stay_fast_on_a_hostile_line(unit: str) -> None:
+    assert best_time(hostile(unit)) < 0.010

@@ -143,6 +143,14 @@ _SQL_MARKERS: tuple[str, ...] = (
 )
 
 
+# An event handler inside a tag, a frame, or a "javascript:" URL given as a parameter value.
+# The repetition is bounded and stops at the next angle bracket.
+_SCRIPT_RE = re.compile(
+    r"<[a-z][^<>]{0,100}?[\s/\"']on(?:error|load|click|mouseover|focus|toggle) ?="
+    r"|<script|<iframe|=javascript:(?! )"
+)
+
+
 def exploit_payload_families(uri: str) -> set[str]:
     """Return the exploit payload families found in a request URI (LS009).
 
@@ -158,7 +166,7 @@ def exploit_payload_families(uri: str) -> set[str]:
         found.add("path traversal")
     if any(marker in text for marker in _SQL_MARKERS):
         found.add("SQL injection")
-    if "<script" in text:
+    if _SCRIPT_RE.search(text):
         found.add("script injection")
     if "${jndi:" in text:
         found.add("JNDI lookup")
