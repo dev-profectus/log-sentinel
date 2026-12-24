@@ -95,3 +95,79 @@ def test_the_whole_uri_is_checked_in_linear_time(unit: str) -> None:
     start = time.perf_counter()
     _alerts([line])
     assert time.perf_counter() - start < 3
+
+
+# --- S2: only the program that wrote the line is believed -----------------------------------
+
+SSH_LINE = f"Dec 24 10:00:00 h sshd[1]: Accepted password for root from {VICTIM} port 22 ssh2"
+UFW_TEXT = f"[UFW BLOCK] IN=eth0 SRC={VICTIM} DST=192.0.2.1 PROTO=TCP DPT="
+
+
+def test_a_web_request_cannot_carry_an_ssh_line() -> None:
+    agent = f"x\u2028{SSH_LINE}\u2028"
+    assert _rules([_caddy("/", headers={"User-Agent": [agent]})]) == set()
+    assert _analyze(_caddy("/", headers={"User-Agent": [agent]}))["alerts"] == []
+
+
+@pytest.mark.parametrize("source", ["auto", "ssh", "ufw"])
+def test_a_json_line_is_never_read_as_text(source: str) -> None:
+    # Too long to be parsed as JSON, or broken: still not a line that sshd or the kernel wrote.
+    for line in ("{" + SSH_LINE, "{" + UFW_TEXT + "22", '{"a": "' + "x" * 2_200_000 + SSH_LINE):
+        assert parse_lines([line], source=source) == []
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        f"Dec 24 10:00:00 h app[7]: {SSH_LINE}",
+        f"Dec 24 10:00:00 h app: sshd[1]: Accepted password for root from {VICTIM} port 22",
+        f"2026-12-24T10:00:00Z h app[7]: sshd[1]: Accepted password for root from {VICTIM} port 1",
+        f"2026-12-24T10:00:00Z app[7]: sshd[1]: Accepted password for root from {VICTIM} port 1",
+        f"Dec 24 10:00:00 h user x sshd[1]: Accepted password for root from {VICTIM} port 22",
+        "Dec 24 10:00:00 h app[7]: sudo: bob : user NOT in sudoers",
+        "Dec 24 10:00:00 h app[7]: pam_unix(sudo:auth): authentication failure; user=bob",
+        f"Dec 24 10:00:00 h app[7]: {UFW_TEXT}22",
+        f"Dec 24 10:00:00 h app[7]: kernel: {UFW_TEXT}22",
+        f"Dec 24 10:00:00 h sshd[1]: Invalid user {UFW_TEXT}22 from {ATTACKER} port 1 kernel:",
+    ],
+)
+def test_another_program_quoting_a_log_line_is_not_believed(line: str) -> None:
+    assert VICTIM not in {event.src_ip for event in parse_lines([line])}
+    assert _rules([line, line]) == set()
+
+
+def test_an_ssh_user_name_cannot_fake_a_port_scan() -> None:
+    lines = [
+        f"Dec 24 10:00:00 h sshd[1]: Invalid user {UFW_TEXT}{port} from {ATTACKER} port 9"
+        for port in range(20, 40)
+    ]
+    assert {alert.src_ip for alert in _alerts(lines)} == {ATTACKER}
+    assert "LS003" not in _rules(lines)
+
+
+@pytest.mark.parametrize(
+    ("line", "event_type"),
+    [
+        (SSH_LINE, "ssh_accepted"),
+        (SSH_LINE.replace(" h ", " "), "ssh_accepted"),
+        (SSH_LINE.replace("Dec 24 10:00:00", "2026-12-24T10:00:00.123456+01:00"), "ssh_accepted"),
+        (SSH_LINE.replace("Dec 24 10:00:00", "Dec 24 10:00:00.123456"), "ssh_accepted"),
+        (SSH_LINE.replace("Dec 24 10:00:00", "Thu 2026-12-24 10:00:00 UTC"), "ssh_accepted"),
+        (SSH_LINE.replace(" h ", " 2001:db8::1 "), "ssh_accepted"),
+        (SSH_LINE.replace("sshd[1]", "/usr/sbin/sshd[1]"), "ssh_accepted"),
+        (SSH_LINE.replace("sshd[1]", "sshd-session[1]"), "ssh_accepted"),
+        ("<38>" + SSH_LINE, "ssh_accepted"),
+        ("Dec 24 10:00:00 h sudo:      bob : user NOT in sudoers ; TTY=pts/0", "sudo_failed"),
+        ("Dec 24 10:00:00 h sudo[9]: bob : 3 incorrect password attempts", "sudo_failed"),
+        (
+            "Dec 24 10:00:00 h sudo[9]: pam_unix(sudo:auth): authentication failure; user=b",
+            "sudo_failed",
+        ),
+        (f"Dec 24 10:00:00 h kernel: {UFW_TEXT}22", "ufw_block"),
+        (f"Dec 24 10:00:00 h kernel: [12345.678901] {UFW_TEXT}22", "ufw_block"),
+        (f"[12345.678901] {UFW_TEXT}22", "ufw_block"),
+        (f"{UFW_TEXT}22", "ufw_block"),
+    ],
+)
+def test_genuine_lines_are_still_read(line: str, event_type: str) -> None:
+    assert [event.event_type for event in parse_lines([line])] == [event_type]

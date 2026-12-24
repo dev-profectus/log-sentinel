@@ -46,17 +46,14 @@ ISO_TS_RE = re.compile(
 # is greedy so that the address sshd appended (the last one) wins.
 _SSH_SOURCE = r"(?P<{}>[0-9a-fA-F:.]+)(?= port \d+|\s*(?:\[preauth\])?\s*$)"
 # OpenSSH 9.8 moved per-connection logging to sshd-session, and 10.0 added sshd-auth.
-_SSHD = r"sshd(?:-session|-auth)?"
-PROGRAM_TAG_RE = re.compile(r"\b(?P<program>" + _SSHD + r"|sudo)(?:\[\d+\])?:")
+_SSHD_PROGRAMS = frozenset({"sshd", "sshd-session", "sshd-auth"})
 SSH_FAIL_RE = re.compile(
-    _SSHD + r"(?:\[\d+\])?:\s+(?:"
     r"Failed (?:password|publickey|keyboard-interactive(?:/pam)?|none) "
     r"for (?:invalid user )?(?P<user>.*) from " + _SSH_SOURCE.format("ip")
     + r"|Invalid user (?P<inv_user>.*) from " + _SSH_SOURCE.format("inv_ip")
-    + r")"
 )
 SSH_ACCEPT_RE = re.compile(
-    _SSHD + r"(?:\[\d+\])?:\s+Accepted (?:password|publickey|keyboard-interactive(?:/pam)?) "
+    r"Accepted (?:password|publickey|keyboard-interactive(?:/pam)?) "
     r"for (?P<user>.*) from " + _SSH_SOURCE.format("ip")
 )
 # A certificate's key ID is also client text, logged after the real address.
@@ -65,12 +62,52 @@ SSH_CERT_ID_RE = re.compile(
     r"\(serial \d+\) CA [\w-]+ (?:SHA256|MD5):\S+.*$"
 )
 SUDO_USER_RE = re.compile(
-    r"sudo:\s*(?P<user>\S+)\s*:\s*(?:user NOT in sudoers|\d+ incorrect password attempts)"
+    r"(?P<user>\S+)\s*:\s*(?:user NOT in sudoers|\d+ incorrect password attempts)"
 )
-PAM_SUDO_RE = re.compile(r"pam_unix\(sudo:auth\): authentication failure;")
+_PAM_SUDO = "pam_unix(sudo:auth)"
 PAM_RUSER_RE = re.compile(r"\bruser=(\S+)")
 PAM_USER_RE = re.compile(r"\buser=(\S+)")
+_BARE_UFW_RE = re.compile(r"\s*(?:\[\s*\d+\.\d+\]\s*)?\[UFW BLOCK\]")
 UFW_KV_RE = re.compile(r"\b(SRC|DST|PROTO|DPT)=(\S+)")
+
+
+# What comes before the tag of the program that wrote a syslog line.
+_PRIORITY_RE = re.compile(r"\s*(?:<\d{1,3}>)?")
+_LINE_TS_RE = re.compile(
+    r"(?:[A-Z][a-z]{2}\s+\d{1,2}\s+\d{2}:\d{2}:\d{2}|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})"
+    r"(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\s",
+    re.ASCII,
+)
+_TOKEN_RE = re.compile(r"\s*(\S+)")
+_PID_RE = re.compile(r"\[\d+\]$", re.ASCII)
+_FACILITY_RE = re.compile(r"[a-z]+\d?\.[a-z]+", re.ASCII)
+
+
+def _writer(line: str) -> tuple[str, int]:
+    """Return the program that wrote a syslog line, and where its message begins.
+
+    Only the tag right after the time and the host is genuine. The same words further on are
+    text inside some program's message, and often a remote client chose them.
+    """
+    prefix = _PRIORITY_RE.match(line)
+    position = prefix.end() if prefix else 0
+    if line.startswith("{", position):  # a web or DNS log, even when it is cut or broken
+        return "", 0
+    timestamp = _LINE_TS_RE.match(line, position)
+    # A format with a time we do not know: "Thu 2026-12-24 10:00:00 UTC host sshd[1]:".
+    skipped, allowed = 0, 5
+    if timestamp:
+        position, allowed = timestamp.end(), 1
+    while token := _TOKEN_RE.match(line, position):
+        word = token.group(1)
+        if word.endswith(":"):
+            return _PID_RE.sub("", word[:-1]).rsplit("/", 1)[-1], token.end()
+        if not _FACILITY_RE.fullmatch(word):  # BusyBox adds "auth.info" before the tag
+            skipped += 1
+        if skipped > allowed:
+            break
+        position = token.end()
+    return "", 0
 
 
 def _clean_field(value: str, max_len: int | None = MAX_FIELD_LEN) -> str:
@@ -155,11 +192,15 @@ def parse_ssh_line(line: str) -> LogEvent | None:
         # Keep both ends: a very long user name must not push the real address out of the line.
         bounded = line[: MAX_LINE_LEN // 2] + line[-MAX_LINE_LEN // 2 :]
     ts = _extract_text_timestamp(bounded)
-    # Only the first program tag is genuine; later ones are text inside the message.
-    tag = PROGRAM_TAG_RE.search(bounded)
-    if tag and tag.group("program").startswith("sshd"):
-        return _parse_sshd_message(bounded, tag.start(), ts)
-    if match := SUDO_USER_RE.search(bounded):
+    program, start = _writer(bounded)
+    message = bounded[start:].lstrip()
+    if program in _SSHD_PROGRAMS:
+        return _parse_sshd_message(message, bounded, ts)
+    if program == _PAM_SUDO:  # the line begins with the PAM module, without a program tag
+        program, message = "sudo", f"{_PAM_SUDO}: {message}"
+    if program != "sudo":
+        return None
+    if match := SUDO_USER_RE.match(message):
         return LogEvent(
             source="ssh",
             event_type="sudo_failed",
@@ -169,9 +210,9 @@ def parse_ssh_line(line: str) -> LogEvent | None:
             raw=bounded.strip(),
             timestamp=ts,
         )
-    if PAM_SUDO_RE.search(bounded):
-        ruser_m = PAM_RUSER_RE.search(bounded)
-        user_m = PAM_USER_RE.search(bounded)
+    if message.startswith(f"{_PAM_SUDO}: authentication failure;"):
+        ruser_m = PAM_RUSER_RE.search(message)
+        user_m = PAM_USER_RE.search(message)
         caller = (ruser_m.group(1) if ruser_m else None) or (
             user_m.group(1) if user_m else "unknown"
         )
@@ -187,10 +228,10 @@ def parse_ssh_line(line: str) -> LogEvent | None:
     return None
 
 
-def _parse_sshd_message(bounded: str, start: int, ts: float | None) -> LogEvent | None:
-    """Parse the sshd message that begins at the program tag."""
-    message = SSH_CERT_ID_RE.sub(r"\g<keep>", bounded)
-    if match := SSH_FAIL_RE.match(message, start):
+def _parse_sshd_message(message: str, raw: str, ts: float | None) -> LogEvent | None:
+    """Parse the message that follows the sshd tag."""
+    message = SSH_CERT_ID_RE.sub(r"\g<keep>", message)
+    if match := SSH_FAIL_RE.match(message):
         user = match.group("user") or match.group("inv_user") or "unknown"
         ip = match.group("ip") or match.group("inv_ip") or ""
         return LogEvent(
@@ -199,17 +240,17 @@ def _parse_sshd_message(bounded: str, start: int, ts: float | None) -> LogEvent 
             src_ip=_clean_field(ip, 64),
             target=_clean_field(user),
             status="failed",
-            raw=bounded.strip(),
+            raw=raw.strip(),
             timestamp=ts,
         )
-    if match := SSH_ACCEPT_RE.match(message, start):
+    if match := SSH_ACCEPT_RE.match(message):
         return LogEvent(
             source="ssh",
             event_type="ssh_accepted",
             src_ip=_clean_field(match.group("ip"), 64),
             target=_clean_field(match.group("user")),
             status="accepted",
-            raw=bounded.strip(),
+            raw=raw.strip(),
             timestamp=ts,
         )
     return None
@@ -220,6 +261,9 @@ def parse_ufw_line(line: str) -> LogEvent | None:
     if "[UFW BLOCK]" not in line:
         return None
     bounded = line[:MAX_LINE_LEN]
+    # The firewall logs through the kernel; dmesg leaves the tag out.
+    if _writer(bounded)[0] != "kernel" and not _BARE_UFW_RE.match(bounded):
+        return None
     idx = bounded.find("[UFW BLOCK]")
     fields = dict(UFW_KV_RE.findall(bounded[idx:]))
     src = fields.get("SRC")
