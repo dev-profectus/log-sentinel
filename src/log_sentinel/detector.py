@@ -123,6 +123,26 @@ _SENSITIVE_FILE_RE = re.compile(
 )
 
 
+# Markers that need SQL syntax around the words, so that searching for them in prose is not one.
+_SQL_MARKERS: tuple[str, ...] = (
+    "union select",
+    "union all select",
+    "' or '1'='1",
+    "' or ''='",
+    "' or 1=1",
+    '" or 1=1',
+    "and sleep(",
+    "or sleep(",
+    "pg_sleep(",
+    "and benchmark(",
+    "or benchmark(",
+    "waitfor delay '",
+    "from information_schema",
+    "'; drop table ",
+    "';drop table ",
+)
+
+
 def exploit_payload_families(uri: str) -> set[str]:
     """Return the exploit payload families found in a request URI (LS009).
 
@@ -136,7 +156,7 @@ def exploit_payload_families(uri: str) -> set[str]:
         "/" in part and ".." in part.split("/") for part in _URI_DELIMITERS_RE.split(text)
     ):
         found.add("path traversal")
-    if "union select" in text or "union all select" in text:
+    if any(marker in text for marker in _SQL_MARKERS):
         found.add("SQL injection")
     if "<script" in text:
         found.add("script injection")

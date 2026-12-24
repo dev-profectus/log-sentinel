@@ -133,3 +133,47 @@ def test_ls009_ignores_harmless_file_names(uri: str) -> None:
 @pytest.mark.parametrize("unit", ["=php:/", "=file:", "/etc/", "%00", "/windows/"])
 def test_ls009_file_inclusion_stays_fast_on_a_hostile_line(unit: str) -> None:
     assert best_time(hostile(unit)) < 0.010
+
+
+# --- LS009: SQL injection beyond "union select" ----------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "/login?user=admin'+or+'1'='1",
+        "/login?user=admin%27%20OR%201%3D1--",
+        "/i?id=1%22+or+1=1",
+        "/i?id=1+and+sleep(5)",
+        "/i?id=1'+or+pg_sleep(5)--",
+        "/i?id=1';+waitfor+delay+'0:0:5'--",
+        "/i?id=1+and+benchmark(5000000,md5(1))",
+        "/i?id=1'/**/or/**/1=1",
+        "/i?id=0+union+x+from+information_schema.tables",
+        "/i?id=1';drop+table+users--",
+    ],
+)
+def test_ls009_flags_sql_injection(uri: str) -> None:
+    (alert,) = rule_alerts([caddy(uri)], "LS009")
+    assert "SQL injection" in alert.detail
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "/search?q=salt+or+pepper",
+        "/search?q=O'Reilly+or+1+more",
+        "/search?q=information_schema+tutorial",
+        "/search?q=how+to+sleep(8h)",
+        "/search?q=drop+table+lamp",
+        "/search?q=wait+for+delay",
+        "/search?q=benchmark+(2026)",
+    ],
+)
+def test_ls009_ignores_ordinary_searches(uri: str) -> None:
+    assert rule_alerts([caddy(uri)], "LS009") == []
+
+
+@pytest.mark.parametrize("unit", ["' or ", "' or 1=", "and sleep", "/**/", "';"])
+def test_ls009_sql_patterns_stay_fast_on_a_hostile_line(unit: str) -> None:
+    assert best_time(hostile(unit)) < 0.010
