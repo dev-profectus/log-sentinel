@@ -1,6 +1,15 @@
 # Changelog
 
 ## [Unreleased]
+### Security
+Findings of the audit in [SECURITY_AUDIT.md](SECURITY_AUDIT.md).
+- **S1:** a client could hide its own web request from the rules with a very long line, a special character or a padded path. Lines end only at a line feed, web log lines are read up to 2 MiB and the rules check the whole URI. `LS012` also compares whole paths.
+- **S2:** text inside a log line no longer passes for an SSH, `sudo` or firewall event: only the program that wrote the line counts.
+- **S3:** `message repeated N times` counts N failed logins, up to 1000.
+- **S4:** `POST /analyze` checks the key and the size (4 MiB, `413`) before it reads the body, runs two analyses at a time and answers `503` over ten requests. `/health` no longer waits for them, and `LS002` takes linear time.
+- **S5:** a huge `ts` or half of a surrogate pair no longer makes the API fail. `422` answers do not repeat the input.
+- **S6:** URLs from the logs are plain text in the Markdown report.
+- **S7:** `LS006` carries the user in `resource`, so the failures of two users are two alerts, also in SARIF.
 
 ## [1.6.0] - 2026-12-24
 ### Added

@@ -112,6 +112,19 @@ LOG_SENTINEL_API_KEY="your-random-secret" uvicorn log_sentinel.api:app --host 12
 
 ---
 
+### API Limits
+
+`POST /analyze` checks the key and the size before it reads the body. Two analyses run at a time and up to ten requests are accepted at once.
+
+| Status | Meaning |
+| :--- | :--- |
+| `401` | Missing or wrong `X-API-Key` (only when a key is configured) |
+| `413` | Body over 4 MiB |
+| `422` | Invalid request, or `logs` over 500 000 characters. The answer does not repeat the logs |
+| `503` | Too many analyses at once: try again after `Retry-After` seconds |
+
+A line ends only at a line feed, and web log lines are read up to 2 MiB. SSH, `sudo` and firewall events count only when the program that writes them is the one named right after the time and the host. The reviewed limits are in [SECURITY_AUDIT.md](SECURITY_AUDIT.md).
+
 ### Metrics
 
 `GET /metrics` returns JSON counters and `GET /metrics/prometheus` the same values in Prometheus text format. Both include one alert counter per rule, `LS001` to `LS015`, starting at 0 and reset when the service restarts:
