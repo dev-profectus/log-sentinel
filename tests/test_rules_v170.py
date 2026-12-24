@@ -7,7 +7,7 @@ import time
 import pytest
 from test_rules_v160 import ATTACKER, BASE_TS, caddy, rule_alerts
 
-from log_sentinel.detector import detect_alerts
+from log_sentinel.detector import detect_alerts, sensitive_path_probe
 from log_sentinel.models import AnalysisReport, Severity
 from log_sentinel.parsers import MAX_URI_LEN, parse_lines
 from log_sentinel.sarif import report_to_sarif
@@ -218,3 +218,66 @@ def test_ls009_ignores_harmless_markup_words(uri: str) -> None:
 @pytest.mark.parametrize("unit", ["<a", "<a ", "<a on", "<a/onload ", "=javascript:"])
 def test_ls009_script_patterns_stay_fast_on_a_hostile_line(unit: str) -> None:
     assert best_time(hostile(unit)) < 0.010
+
+
+# --- LS007 and LS013: more files that should never be served ---------------------------------
+
+
+@pytest.mark.parametrize(
+    "uri, canonical",
+    [
+        ("/.svn/entries", "/.svn/"),
+        ("/repo/.hg/store", "/.hg/"),
+        ("/.htpasswd", "/.htpasswd"),
+        ("/.htaccess", "/.htaccess"),
+        ("/home/.ssh/authorized_keys", "/.ssh/"),
+        ("/id_rsa", "/private-key"),
+        ("/keys/ID_ED25519", "/private-key"),
+        ("/.npmrc", "/.npmrc"),
+        ("/.DS_Store", "/.ds_store"),
+        ("/web.config", "/web.config"),
+        ("/backup.sql", "/database-dump"),
+        ("/db/dump.sql?x=1", "/database-dump"),
+    ],
+)
+def test_ls007_recognises_more_sensitive_files(uri: str, canonical: str) -> None:
+    assert sensitive_path_probe(uri) == canonical
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "/id_rsa.pub",
+        "/docs/htpasswd",
+        "/ssh/guide",
+        "/schema.sql.md",
+        "/migrations/001_init.sql",
+        "/web.config.example.md",
+        "/.well-known/security.txt",
+    ],
+)
+def test_ls007_ignores_files_that_only_look_alike(uri: str) -> None:
+    assert sensitive_path_probe(uri) is None
+
+
+@pytest.mark.parametrize("uri", ["/.htpasswd", "/id_rsa", "/.ssh/config", "/.npmrc", "/dump.sql"])
+def test_ls013_fires_when_one_of_them_is_served(uri: str) -> None:
+    (alert,) = rule_alerts([caddy(uri, status=200)], "LS013")
+    assert alert.severity is Severity.CRITICAL
+    assert rule_alerts([caddy(uri, status=404)], "LS013") == []
+
+
+@pytest.mark.parametrize("uri", ["/web.config", "/.htaccess", "/.DS_Store", "/.svn/entries"])
+def test_ls013_stays_quiet_for_files_that_hold_no_secret(uri: str) -> None:
+    assert rule_alerts([caddy(uri, status=200)], "LS013") == []
+
+
+def test_ls007_counts_the_new_files_towards_the_burst() -> None:
+    lines = [caddy(u, BASE_TS + i) for i, u in enumerate(["/id_rsa", "/.htpasswd", "/dump.sql"])]
+    (alert,) = rule_alerts(lines, "LS007")
+    assert alert.evidence_count == 3
+
+
+@pytest.mark.parametrize("unit", ["/.s", "/id_rsa.", "/a", "%2F"])
+def test_ls007_stays_fast_on_a_hostile_line(unit: str) -> None:
+    assert best_time(hostile(unit, prefix="/")) < 0.010

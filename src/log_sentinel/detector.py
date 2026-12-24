@@ -78,7 +78,36 @@ def _is_allowlisted(ip_str: str, networks: list[IPNetwork]) -> bool:
 
 
 # Probed paths whose content is a secret or the source tree: a 2xx answer means it was served.
-SECRET_PATHS: frozenset[str] = frozenset({"/.env", "/.git/", "/.aws/credentials"})
+SECRET_PATHS: frozenset[str] = frozenset(
+    {
+        "/.env",
+        "/.git/",
+        "/.aws/credentials",
+        "/.htpasswd",
+        "/.ssh/",
+        "/private-key",
+        "/.npmrc",
+        "/database-dump",
+    }
+)
+# File or directory names that are sensitive wherever they are, and the name reported for them.
+_SENSITIVE_NAMES: dict[str, str] = {
+    ".git": "/.git/",
+    ".svn": "/.svn/",
+    ".hg": "/.hg/",
+    ".ssh": "/.ssh/",
+    ".htpasswd": "/.htpasswd",
+    ".htaccess": "/.htaccess",
+    ".npmrc": "/.npmrc",
+    ".ds_store": "/.ds_store",
+    "web.config": "/web.config",
+    "id_rsa": "/private-key",
+    "id_ecdsa": "/private-key",
+    "id_ed25519": "/private-key",
+    "backup.sql": "/database-dump",
+    "database.sql": "/database-dump",
+    "dump.sql": "/database-dump",
+}
 
 
 def sensitive_path_probe(uri: str) -> str | None:
@@ -93,8 +122,8 @@ def sensitive_path_probe(uri: str) -> str | None:
     for idx, seg in enumerate(segments):
         if seg == ".env" or seg.startswith(".env."):
             return "/.env"
-        if seg == ".git":
-            return "/.git/"
+        if (name := _SENSITIVE_NAMES.get(seg)) is not None:
+            return name
         if seg in ("wp-login.php", "xmlrpc.php", "actuator", "server-status"):
             return f"/{seg}"
         if seg.startswith("phpmyadmin"):
