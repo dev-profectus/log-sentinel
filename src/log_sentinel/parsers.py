@@ -73,6 +73,8 @@ _PAM_SUDO = "pam_unix(sudo:auth)"
 PAM_RUSER_RE = re.compile(r"\bruser=(\S+)")
 PAM_USER_RE = re.compile(r"\buser=(\S+)")
 _BARE_UFW_RE = re.compile(r"\s*(?:\[\s*\d+\.\d+\]\s*)?\[UFW BLOCK\]")
+# JSON can carry half of a surrogate pair ("\\ud800"), which no report can be encoded with.
+_UNPRINTABLE_RE = re.compile(r"[^ -~\u00a0-\ud7ff\ue000-\U0010ffff]")
 UFW_KV_RE = re.compile(r"\b(SRC|DST|PROTO|DPT)=(\S+)")
 
 
@@ -116,9 +118,8 @@ def _writer(line: str) -> tuple[str, int]:
 
 
 def _clean_field(value: str, max_len: int | None = MAX_FIELD_LEN) -> str:
-    """Strip control characters and bound untrusted log field lengths."""
-    cleaned = "".join(ch if (32 <= ord(ch) < 127 or ord(ch) >= 160) else " " for ch in value)
-    return " ".join(cleaned.split())[:max_len]
+    """Strip control characters and lone surrogates, and bound untrusted log field lengths."""
+    return " ".join(_UNPRINTABLE_RE.sub(" ", value).split())[:max_len]
 
 
 def _extract_text_timestamp(line: str, *, now_utc: datetime | None = None) -> float | None:
@@ -177,7 +178,11 @@ def _extract_json_timestamp(obj: dict[str, Any]) -> float | None:
     """
     ts_val = obj.get("ts")
     if isinstance(ts_val, (int, float)) and not isinstance(ts_val, bool):
-        return float(ts_val) if math.isfinite(ts_val) else None
+        try:
+            seconds = float(ts_val)
+        except OverflowError:  # an integer with hundreds of digits
+            return None
+        return seconds if math.isfinite(seconds) else None
     iso_val = obj.get("T")
     if isinstance(iso_val, str) and iso_val:
         try:

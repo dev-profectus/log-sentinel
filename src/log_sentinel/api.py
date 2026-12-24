@@ -12,7 +12,8 @@ from typing import Annotated, Any, Literal
 
 from fastapi import FastAPI, Header, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import PlainTextResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field, field_validator
 
 from log_sentinel import __version__
@@ -57,6 +58,21 @@ async def _security_headers(
 
 # Analyses keep a processor busy. In threads of their own, they leave the server's to the rest.
 _ANALYSES = ThreadPoolExecutor(max_workers=2, thread_name_prefix="analysis")
+
+
+@app.exception_handler(RequestValidationError)
+async def _invalid_request(_request: Request, exc: RequestValidationError) -> JSONResponse:
+    """Say what is wrong without sending the logs back, as the default answer does."""
+    errors = [
+        {
+            "type": error["type"],
+            "loc": error["loc"],
+            "msg": str(error["msg"]).encode("utf-8", "replace").decode("utf-8")[:300],
+        }
+        for error in exc.errors()
+    ]
+    return JSONResponse({"detail": errors}, status_code=422)
+
 
 _METRICS_LOCK = threading.Lock()
 _METRICS: dict[str, Any] = {

@@ -57,7 +57,7 @@ class Alert:
     mitre_technique: str
     nis2_reference: str
     recommended_action: str
-    # Affected service, for alerts scoped to a resource rather than a source IP (LS010).
+    # Affected service or user, for alerts not scoped to a source IP (LS010, LS006).
     resource: str = ""
 
     def to_dict(self) -> dict[str, Any]:

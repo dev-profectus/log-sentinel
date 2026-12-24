@@ -14,6 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from log_sentinel.api import app
+from log_sentinel.cli import _md_escape
 from log_sentinel.detector import _correlated_prior_failures, detect_alerts
 from log_sentinel.limits import MAX_BODY_BYTES
 from log_sentinel.models import Alert, LogEvent
@@ -362,3 +363,62 @@ def test_prior_failures_are_counted_as_before(window: int | None, timed: str) ->
                 count = sum(j < i for j, _ in fails)
             expected = max(expected, count)
         assert _correlated_prior_failures(fails, accepts, window) == expected
+
+
+# --- S5: one broken line does not cost the batch ---------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "broken",
+    [
+        '{"ts": '
+        + "9" * 400
+        + ', "request": {"client_ip": "192.0.2.9", "uri": "/"}, "status": 200}',
+        '{"ts": 1, "request": {"client_ip": "192.0.2.9", "uri": "/\\ud800"}, "status": 200}',
+        '{"ts": 1, "request": {"client_ip": "192.0.2.9", "uri": "/.env\\udfff"}, "status": 404}',
+        '{"T": "2026-12-24T10:00:00Z", "IP": "192.0.2.9", "QH": "a\\ud800.example"}',
+    ],
+    ids=["huge-timestamp", "surrogate", "low-surrogate", "dns-surrogate"],
+)
+def test_a_broken_line_does_not_lose_the_others(broken: str) -> None:
+    body = _analyze("\n".join([broken] * 12 + [_caddy("/.env")]))
+    assert body["events_parsed"] == 13
+    assert "LS013" in {alert["rule_id"] for alert in body["alerts"]}
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [b'{"logs": "secret-token \\ud800"}', b'{"logs": "x", "allowlist": ["secret-token\\ud800"]}'],
+)
+def test_an_invalid_request_is_a_422_that_does_not_echo_it(payload: bytes) -> None:
+    client = TestClient(app, raise_server_exceptions=False)
+    headers = {"Content-Type": "application/json"}
+    response = client.post("/analyze", content=payload, headers=headers)
+    assert response.status_code == 422
+    assert response.json()["detail"][0]["loc"][0] == "body"
+    assert "input" not in response.json()["detail"][0]
+
+
+# --- S6: a report does not link to the attacker's site ---------------------------------------
+
+
+@pytest.mark.parametrize("text", ["http://evil.example/x", "HTTPS://evil.example", "ftp://a.b"])
+def test_a_url_from_the_log_is_not_a_link(text: str) -> None:
+    assert "://" not in _md_escape(text)
+
+
+@pytest.mark.parametrize("text", ["www.evil.example", "WWW.evil.example", "x www.evil.example"])
+def test_a_www_name_from_the_log_is_not_a_link(text: str) -> None:
+    assert "www." not in _md_escape(text).lower()
+
+
+# --- S7: each user's sudo failures are an alert of their own ---------------------------------
+
+
+def test_sudo_alerts_say_whose_failures_they_are() -> None:
+    line = "Dec 24 10:00:00 h sudo: {} : 3 incorrect password attempts ; TTY=pts/0"
+    alerts = _alerts([line.format("bob"), line.format("eve")] * 2)
+    assert {(a.rule_id, a.src_ip, a.resource) for a in alerts} == {
+        ("LS006", "local", "bob"),
+        ("LS006", "local", "eve"),
+    }

@@ -578,6 +578,8 @@ def detect_alerts(
                     mitre_technique="T1548.003 (Sudo and Sudo Caching)",
                     nis2_reference="NIS2 Art. 21(2)(i) - Access control policies",
                     recommended_action=f"Audit sudoers privileges and sessions for '{user}'.",
+                    # The address is always "local": without this, two users look like one alert.
+                    resource=user,
                 )
             )
 

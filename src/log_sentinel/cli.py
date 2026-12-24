@@ -49,14 +49,20 @@ _MARKDOWN_ESCAPES = str.maketrans(
 )
 
 
+_WWW_RE = re.compile(r"(www)\.", re.IGNORECASE)
+
+
 def _one_line(text: str) -> str:
     return "".join(ch if ch.isprintable() else " " for ch in text)
 
 
 def _md_escape(text: str) -> str:
     """Make log-derived text safe inside a table cell of a ticket or Job Summary."""
+    # GitHub links bare URLs and "www." names; the backslash stops it and is not shown.
+    escaped = _one_line(text).translate(_MARKDOWN_ESCAPES).replace("://", ":\\//")
+    escaped = _WWW_RE.sub(r"\1\\.", escaped)
     # The zero-width space stops a user name such as "@someone" from notifying that account.
-    return _one_line(text).translate(_MARKDOWN_ESCAPES).replace("@", "@​")
+    return escaped.replace("@", "@​")
 
 
 def _fenced(text: str) -> list[str]:
