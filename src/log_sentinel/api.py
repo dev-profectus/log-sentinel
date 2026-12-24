@@ -2,19 +2,23 @@
 
 from __future__ import annotations
 
-import hmac
+import asyncio
 import os
 import threading
 from collections import Counter
 from collections.abc import Awaitable, Callable
+from concurrent.futures import ThreadPoolExecutor
 from typing import Annotated, Any, Literal
 
 from fastapi import FastAPI, Header, HTTPException, Request, Response
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import PlainTextResponse
 from pydantic import BaseModel, Field, field_validator
 
 from log_sentinel import __version__
 from log_sentinel.detector import DetectionThresholds, detect_alerts, validate_allowlist
+from log_sentinel.limits import AnalyzeGuard, valid_api_key
+from log_sentinel.models import Alert
 from log_sentinel.ollama_client import OllamaError, summarize_alerts
 from log_sentinel.parsers import parse_lines
 
@@ -37,6 +41,10 @@ SECURITY_HEADERS = {
 }
 
 
+# Added before the headers below, so that its refusals carry them too.
+app.add_middleware(AnalyzeGuard)
+
+
 @app.middleware("http")
 async def _security_headers(
     request: Request, call_next: Callable[[Request], Awaitable[Response]]
@@ -46,6 +54,9 @@ async def _security_headers(
         response.headers.setdefault(name, value)
     return response
 
+
+# Analyses keep a processor busy. In threads of their own, they leave the server's to the rest.
+_ANALYSES = ThreadPoolExecutor(max_workers=2, thread_name_prefix="analysis")
 
 _METRICS_LOCK = threading.Lock()
 _METRICS: dict[str, Any] = {
@@ -186,13 +197,9 @@ class AnalyzeRequest(BaseModel):
 
 def _check_api_key(provided: str | None) -> None:
     """Enforce X-API-Key when LOG_SENTINEL_API_KEY is configured."""
-    expected = os.getenv("LOG_SENTINEL_API_KEY", "").strip()
-    if not expected:
-        return
-    # compare_digest() rejects str with non-ASCII characters (TypeError, a 500): compare the
-    # raw header bytes (Starlette decodes headers as latin-1) with the UTF-8 configured key.
-    received = provided.encode("latin-1", "replace") if provided else b""
-    if not received or not hmac.compare_digest(received, expected.encode("utf-8")):
+    # Compared as bytes: compare_digest() rejects a str with non-ASCII characters (TypeError,
+    # a 500). Starlette decodes headers as latin-1.
+    if not valid_api_key(provided.encode("latin-1", "replace") if provided else b""):
         raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key.")
 
 
@@ -208,7 +215,7 @@ def _resolve_ollama_model(requested: str | None) -> str:
 
 
 @app.get("/health")
-def health() -> dict[str, str]:
+async def health() -> dict[str, str]:
     """Liveness endpoint for container healthchecks and Uptime Kuma."""
     return {"status": "ok", "version": __version__}
 
@@ -268,32 +275,37 @@ def prometheus_metrics() -> PlainTextResponse:
     )
 
 
-@app.post("/analyze")
-def analyze(
-    req: AnalyzeRequest,
-    x_api_key: Annotated[str | None, Header()] = None,
-) -> dict[str, Any]:
-    """Parse raw logs, run deterministic rules LS001-LS015, and optionally triage via Ollama."""
-    _check_api_key(x_api_key)
-
+def _analyze_logs(req: AnalyzeRequest) -> tuple[int, list[Alert]]:
+    """Parse the batch and run the rules; return how many events it had, and the alerts."""
     thresholds = DetectionThresholds(
         window_seconds=req.window_seconds,
         allowlist=tuple(req.allowlist),
     )
     # Not splitlines(): it also splits at characters that a client can put inside a line.
     events = parse_lines(req.logs.split("\n"), source=req.source)
-    alerts = detect_alerts(events, thresholds=thresholds)
+    return len(events), detect_alerts(events, thresholds=thresholds)
+
+
+@app.post("/analyze")
+async def analyze(
+    req: AnalyzeRequest,
+    x_api_key: Annotated[str | None, Header()] = None,
+) -> dict[str, Any]:
+    """Parse raw logs, run deterministic rules LS001-LS015, and optionally triage via Ollama."""
+    _check_api_key(x_api_key)
+    loop = asyncio.get_running_loop()
+    events_parsed, alerts = await loop.run_in_executor(_ANALYSES, _analyze_logs, req)
 
     with _METRICS_LOCK:
         _METRICS["requests_total"] += 1
-        _METRICS["events_parsed_total"] += len(events)
+        _METRICS["events_parsed_total"] += events_parsed
         _METRICS["alerts_triggered_total"] += len(alerts)
         for alert in alerts:
             _METRICS["alerts_by_rule"][alert.rule_id] += 1
 
     response: dict[str, Any] = {
         "source": req.source,
-        "events_parsed": len(events),
+        "events_parsed": events_parsed,
         "alerts_count": len(alerts),
         "alerts": [a.to_dict() for a in alerts],
     }
@@ -304,7 +316,8 @@ def analyze(
         with _METRICS_LOCK:
             _METRICS["ai_triage_calls_total"] += 1
         try:
-            response["ai_summary"] = summarize_alerts(
+            response["ai_summary"] = await run_in_threadpool(
+                summarize_alerts,
                 alerts,
                 ollama_url=target_url,
                 model=target_model,

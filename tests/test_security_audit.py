@@ -2,16 +2,21 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import random
+import threading
 import time
 from pathlib import Path
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from log_sentinel.api import app
-from log_sentinel.detector import detect_alerts
-from log_sentinel.models import Alert
+from log_sentinel.detector import _correlated_prior_failures, detect_alerts
+from log_sentinel.limits import MAX_BODY_BYTES
+from log_sentinel.models import Alert, LogEvent
 from log_sentinel.parsers import MAX_FIELD_LEN, parse_lines, parse_log_file
 
 ATTACKER = "203.0.113.50"
@@ -221,3 +226,139 @@ def test_an_absurd_repeat_count_is_capped() -> None:
 @pytest.mark.parametrize("count", [0, -5, "x", ""])
 def test_an_odd_repeat_count_is_not_an_event(count: object) -> None:
     assert parse_lines([_repeated(count, FAILED)]) == []
+
+
+# --- S4: the API checks the key and the size before it reads anything ------------------------
+
+KEY = "k" * 32
+CHUNK = b"x" * 65_536
+
+
+def _post_raw(headers: dict[str, str], chunks: int) -> tuple[int, int]:
+    """POST /analyze straight to the ASGI app; return the status and the bytes it read."""
+    read = 0
+    sent: list[dict] = []
+
+    async def receive() -> dict:
+        nonlocal read
+        read += len(CHUNK)
+        return {"type": "http.request", "body": CHUNK, "more_body": read < chunks * len(CHUNK)}
+
+    async def send(message: dict) -> None:
+        sent.append(message)
+
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": "/analyze",
+        "raw_path": b"/analyze",
+        "query_string": b"",
+        "root_path": "",
+        "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()],
+        "client": ("127.0.0.1", 1),
+        "server": ("127.0.0.1", 8000),
+    }
+    asyncio.run(app(scope, receive, send))
+    start = next(m for m in sent if m["type"] == "http.response.start")
+    assert (b"cache-control", b"no-store") in start["headers"]
+    return start["status"], read
+
+
+@pytest.mark.parametrize("headers", [{}, {"X-API-Key": "wrong"}, {"X-API-Key": ""}])
+def test_no_byte_of_the_body_is_read_without_the_key(
+    monkeypatch: pytest.MonkeyPatch, headers: dict[str, str]
+) -> None:
+    monkeypatch.setenv("LOG_SENTINEL_API_KEY", KEY)
+    status, read = _post_raw({"Content-Type": "application/json", **headers}, 1_000)
+    assert (status, read) == (401, 0)
+
+
+@pytest.mark.parametrize("declared", [True, False])
+def test_a_body_stops_at_the_limit(monkeypatch: pytest.MonkeyPatch, declared: bool) -> None:
+    monkeypatch.setenv("LOG_SENTINEL_API_KEY", KEY)
+    headers = {"Content-Type": "application/json", "X-API-Key": KEY}
+    if declared:
+        headers["Content-Length"] = str(1_000 * len(CHUNK))
+    status, read = _post_raw(headers, 1_000)
+    assert status == 413
+    assert read <= (0 if declared else MAX_BODY_BYTES + len(CHUNK))
+
+
+def test_the_largest_batch_still_fits(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LOG_SENTINEL_API_KEY", KEY)
+    headers = {"X-API-Key": KEY, "Content-Type": "application/json"}
+    body = json.dumps({"logs": "\ufffd" * 500_000})  # six bytes for each character
+    response = TestClient(app).post("/analyze", content=body, headers=headers)
+    assert response.status_code == 200
+
+
+def test_health_answers_while_analyses_pile_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("LOG_SENTINEL_API_KEY", raising=False)
+    lock = threading.Lock()
+    running: list[int] = [0, 0]  # now, and the most at once
+
+    def slow_analysis(*_args: object, **_kwargs: object) -> list:
+        with lock:
+            running[0] += 1
+            running[1] = max(running)
+        time.sleep(0.2)
+        with lock:
+            running[0] -= 1
+        return []
+
+    monkeypatch.setattr("log_sentinel.api.detect_alerts", slow_analysis)
+
+    async def scenario() -> tuple[float, list[int]]:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://siem") as client:
+            posts = [
+                asyncio.create_task(client.post("/analyze", json={"logs": "x"})) for _ in range(60)
+            ]
+            await asyncio.sleep(0.05)
+            started = time.perf_counter()
+            assert (await client.get("/health")).status_code == 200
+            elapsed = time.perf_counter() - started
+            return elapsed, [response.status_code for response in await asyncio.gather(*posts)]
+
+    elapsed, statuses = asyncio.run(scenario())
+    assert elapsed < 0.15
+    assert running[1] <= 2
+    assert set(statuses) == {200, 503}  # the ones over the queue are told to come back
+    assert _analyze("x")["events_parsed"] == 0  # and every place was given back
+
+
+def test_a_login_after_many_failures_takes_linear_time() -> None:
+    line = f"Dec 24 10:00:00 h sshd[1]: {{}} password for bob from {ATTACKER} port 22 ssh2"
+    events = parse_lines([line.format("Failed"), line.format("Accepted")] * 6_000)
+    started = time.perf_counter()
+    alerts = detect_alerts(events)
+    assert time.perf_counter() - started < 1
+    [alert] = [a for a in alerts if a.rule_id == "LS002"]
+    assert "after 6000 failures" in alert.detail
+
+
+@pytest.mark.parametrize("window", [None, 1, 60, 3_600])
+@pytest.mark.parametrize("timed", ["all", "none", "some"])
+def test_prior_failures_are_counted_as_before(window: int | None, timed: str) -> None:
+    rng = random.Random(f"{window}{timed}")  # noqa: S311 - reproducible, not secret
+    for _ in range(50):
+        entries = []
+        for index in range(rng.randrange(2, 25)):
+            known = timed == "all" or (timed == "some" and rng.random() < 0.6)
+            stamp = float(rng.randrange(200)) if known else None
+            entries.append((index, LogEvent("ssh", "", "x", timestamp=stamp), rng.random() < 0.7))
+        fails = [(i, ev) for i, ev, failed in entries if failed]
+        accepts = [(i, ev) for i, ev, failed in entries if not failed]
+        expected = 0
+        any_timed = any(ev.timestamp is not None for _, ev in fails)
+        for i, accept in accepts:
+            if accept.timestamp is not None and any_timed:
+                gaps = [accept.timestamp - e.timestamp for _, e in fails if e.timestamp is not None]
+                count = sum(0 <= gap and (window is None or gap <= window) for gap in gaps)
+            else:
+                count = sum(j < i for j, _ in fails)
+            expected = max(expected, count)
+        assert _correlated_prior_failures(fails, accepts, window) == expected

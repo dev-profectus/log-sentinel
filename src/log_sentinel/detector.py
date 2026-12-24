@@ -5,6 +5,7 @@ from __future__ import annotations
 import ipaddress
 import math
 import re
+from bisect import bisect_left, bisect_right
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
@@ -376,24 +377,17 @@ def _correlated_prior_failures(
     if not fails or not accepts:
         return 0
 
-    has_timed_fails = any(f_ev.timestamp is not None for _, f_ev in fails)
+    # Sorted once: an attacker decides how many failures and logins there are to compare.
+    timed = sorted(ev.timestamp for _, ev in fails if ev.timestamp is not None)
+    order = sorted(index for index, _ in fails)
     best = 0
     for acc_idx, acc_ev in accepts:
-        if acc_ev.timestamp is not None and has_timed_fails:
-            prior = [
-                f_ev
-                for _, f_ev in fails
-                if f_ev.timestamp is not None
-                and f_ev.timestamp <= acc_ev.timestamp
-                and (
-                    window_seconds is None
-                    or (acc_ev.timestamp - f_ev.timestamp) <= window_seconds
-                )
-            ]
-            best = max(best, len(prior))
-            continue
-        prior_by_order = [f_ev for f_idx, f_ev in fails if f_idx < acc_idx]
-        best = max(best, len(prior_by_order))
+        if acc_ev.timestamp is not None and timed:
+            earliest = -math.inf if window_seconds is None else acc_ev.timestamp - window_seconds
+            count = bisect_right(timed, acc_ev.timestamp) - bisect_left(timed, earliest)
+        else:
+            count = bisect_left(order, acc_idx)
+        best = max(best, count)
     return best
 
 
