@@ -14,13 +14,13 @@
 ```mermaid
 flowchart LR
     Logs["OpenSSH / UFW / Caddy / AdGuard Logs"] --> Parser["Normalized Log Parsers"]
-    Parser --> Det["Deterministic Engine (LS001–LS014)<br/>0% GPU · MITRE ATT&CK + NIS2"]
+    Parser --> Det["Deterministic Engine (LS001–LS015)<br/>0% GPU · MITRE ATT&CK + NIS2"]
     Det --> Out["CLI (Text / JSON / Markdown / SARIF / HTML) & FastAPI /analyze"]
     Det -. "Optional --ai / use_ai=true" .-> Ollama["Local Ollama LLM<br/>(24/7 CPU or On-Demand GPU)"]
     Ollama -. "Executive Triage & Containment" .-> Out
 ```
 
-## Detection Rules (`LS001–LS014`)
+## Detection Rules (`LS001–LS015`)
 
 | Rule | Severity | Source | Pattern | MITRE ATT&CK | NIS2 Mapping |
 | :--- | :--- | :--- | :--- | :--- | :--- |
@@ -30,14 +30,15 @@ flowchart LR
 | **`LS004`** | `MEDIUM` | Caddy JSON | Burst of HTTP `401`/`403`/`404` probes | `T1595` (Active Scanning) | Art. 21(2)(b) |
 | **`LS005`** | `HIGH` | AdGuard Home | Spike in filtered/blocked DNS queries | `T1071.004` (DNS) | Art. 21(2)(b) |
 | **`LS006`** | `HIGH` | OpenSSH/PAM | Repeated `sudo` privilege escalation failures | `T1548.003` (Sudo) | Art. 21(2)(i) |
-| **`LS007`** | `HIGH` | Caddy JSON | Probing of sensitive paths (`/.env`, `/.git/`, `/wp-login.php`, `/xmlrpc.php`, `/phpmyadmin`, `/actuator`, `/server-status`, `/.aws/credentials`), any status | `T1595.003` (Wordlist Scanning) | Art. 21(2)(b) |
+| **`LS007`** | `HIGH` | Caddy JSON | Probing of sensitive paths (`/.env`, `/.git/`, `/wp-login.php`, `/xmlrpc.php`, `/phpmyadmin`, `/actuator`, `/server-status`, `/.aws/credentials`, `/.svn/`, `/.hg/`, `/.ssh/`, private keys such as `id_rsa`, `/.htpasswd`, `/.htaccess`, `/.npmrc`, `/.DS_Store`, `/web.config`, `backup.sql`/`dump.sql`/`database.sql`), any status | `T1595.003` (Wordlist Scanning) | Art. 21(2)(b) |
 | **`LS008`** | `HIGH` | AdGuard Home | DNS tunneling/exfiltration: distinct subdomains with labels ≥ 45 chars or high Shannon entropy, per client and base domain (CDN/cloud suffixes excluded) | `T1071.004` (DNS) | Art. 21(2)(b) |
-| **`LS009`** | `HIGH` | Caddy JSON | Exploit payloads in the URI/query: path traversal (`../`, `%2e%2e`), `union select`, `<script`, `${jndi:`, `/etc/passwd`, `cmd=`; one hit is enough. Request headers and bodies are not inspected | `T1190` (Exploit Public-Facing Application) | Art. 21(2)(b) |
+| **`LS009`** | `HIGH` | Caddy JSON | Exploit payloads in the URI/query: path traversal (`../`, `%2e%2e`), file inclusion (`php://`, `file://`, `phar://`, `data://` as a value), system files (`/etc/passwd`, `/etc/shadow`, `/proc/self/environ`, `win.ini`), null bytes, SQL injection (`union select`, `' or 1=1`, `sleep()`/`benchmark()`/`pg_sleep()`, `waitfor delay`, `information_schema`, `drop table`), script injection (`<script`, `<iframe`, `on…=` handlers inside a tag, `javascript:` as a value), `${jndi:`, `cmd=`; one hit is enough. Request headers and bodies are not inspected | `T1190` (Exploit Public-Facing Application) | Art. 21(2)(b) |
 | **`LS010`** | `MEDIUM` | Caddy JSON | Upstream failure burst: ≥ 10 HTTP `5xx` on the same host within the sliding window (300 s when none is set) | `T1499` (Endpoint DoS) | Art. 21(2)(c) |
 | **`LS011`** | `HIGH` | OpenSSH | Password spraying / user enumeration: failed logins for ≥ 5 distinct usernames from one IP (within the sliding window when set). A single account hammered repeatedly stays with `LS001`; a spray usually raises both | `T1110.003` (Password Spraying) | Art. 21(2)(b) |
 | **`LS012`** | `MEDIUM` | Caddy JSON | Path enumeration: ≥ 15 distinct paths answered `404` by one IP (query string ignored, within the sliding window when set). `LS004` counts error responses; this counts different missing paths, so one broken link requested often never matches | `T1595.003` (Wordlist Scanning) | Art. 21(2)(b) |
-| **`LS013`** | `CRITICAL` | Caddy JSON | A secret or source file was served: `/.env`, `/.git/` or `/.aws/credentials` answered with `2xx`; one request is enough. `LS007` counts the probes, this is the one that worked | `T1552.001` (Credentials In Files) | Art. 23 (24h Early Warning) |
+| **`LS013`** | `CRITICAL` | Caddy JSON | A secret or source file was served: `/.env`, `/.git/`, `/.aws/credentials`, `/.ssh/`, a private key, `/.htpasswd`, `/.npmrc` or a database dump answered with `2xx`; one request is enough. `LS007` counts the probes, this is the one that worked | `T1552.001` (Credentials In Files) | Art. 23 (24h Early Warning) |
 | **`LS014`** | `HIGH` | OpenSSH | Accepted SSH login as `root`, with or without earlier failures (`LS002` covers those). Set `PermitRootLogin no` and use a named user with `sudo` | `T1078.003` (Local Accounts) | Art. 21(2)(i) |
+| **`LS015`** | `HIGH` | Caddy JSON | Server-side request forgery against cloud metadata: a URI that names `169.254.169.254` (also as one integer), the ECS task address, `metadata.google.internal` or a metadata path such as `/latest/meta-data`; one request is enough | `T1552.005` (Cloud Instance Metadata API) | Art. 21(2)(b) |
 
 ---
 
@@ -113,7 +114,7 @@ LOG_SENTINEL_API_KEY="your-random-secret" uvicorn log_sentinel.api:app --host 12
 
 ### Metrics
 
-`GET /metrics` returns JSON counters and `GET /metrics/prometheus` the same values in Prometheus text format. Both include one alert counter per rule, `LS001` to `LS014`, starting at 0 and reset when the service restarts:
+`GET /metrics` returns JSON counters and `GET /metrics/prometheus` the same values in Prometheus text format. Both include one alert counter per rule, `LS001` to `LS015`, starting at 0 and reset when the service restarts:
 
 ```text
 log_sentinel_alerts_by_rule_total{rule="LS001"} 3
