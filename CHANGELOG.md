@@ -1,6 +1,8 @@
 # Changelog
 
 ## [Unreleased]
+
+## [1.6.1] - 2026-12-24
 ### Security
 Findings of the audit in [SECURITY_AUDIT.md](SECURITY_AUDIT.md).
 - **S1:** a client could hide its own web request from the rules with a very long line, a special character or a padded path. Lines end only at a line feed, web log lines are read up to 2 MiB and the rules check the whole URI. `LS012` also compares whole paths.

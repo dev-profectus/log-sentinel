@@ -3,8 +3,8 @@
 Internal red-team review of the parsers, the detection rules, the API and the reports, starting from version 1.6.0. It looked for ways
 to hide an attack from the rules, to forge events, to exhaust the service, and to inject content into the reports.
 
-**Versions up to and including 1.6.0 are affected by the findings below.** All of them are fixed on `main` and will be part of the
-next release, each with a test that fails without the fix (`tests/test_security_audit.py`).
+**Versions up to and including 1.6.0 are affected by the findings below.** All of them are fixed in 1.6.1, each
+with a test that fails without the fix (`tests/test_security_audit.py`).
 
 | Id | Severity | Finding | Fix |
 | :- | :------: | :------ | :-- |
