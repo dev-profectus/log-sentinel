@@ -37,6 +37,7 @@ class DetectionThresholds:
     http_enum_path_threshold: int = 15
     http_secret_served_threshold: int = 1
     ssh_root_login_threshold: int = 1
+    http_ssrf_threshold: int = 1
     window_seconds: int | None = None
     allowlist: tuple[str, ...] = ()
 
@@ -138,6 +139,29 @@ def exploit_payload_families(uri: str) -> set[str]:
     if any(marker in text for marker in ("?cmd=", "&cmd=", ";cmd=")):
         found.add("command parameter")
     return found
+
+
+# The metadata services of cloud hosts hand out credentials to whoever on the machine asks.
+# A trailing '.name' still counts ("169.254.169.254.nip.io" resolves to it); a longer number
+# does not. The last two are 169.254.169.254 written as one integer.
+_METADATA_IP_RE = re.compile(r"(?<![\d.])169\.254\.(?:169\.254|170\.2)(?!\.?\d)")
+_METADATA_MARKERS: tuple[str, ...] = (
+    "metadata.google.internal",
+    "/latest/meta-data",
+    "/latest/user-data",
+    "/latest/api/token",
+    "/computemetadata/",
+    "//2852039166",
+    "//0xa9fea9fe",
+)
+
+
+def targets_cloud_metadata(uri: str) -> bool:
+    """True when a request URI names a cloud metadata service (LS015)."""
+    text = _decode_uri(uri)
+    return any(marker in text for marker in _METADATA_MARKERS) or bool(
+        _METADATA_IP_RE.search(text)
+    )
 
 
 # Parent domains whose hostnames are legitimately long or random (CDNs, cloud, telemetry,
@@ -307,7 +331,7 @@ def detect_alerts(
     events: list[LogEvent],
     thresholds: DetectionThresholds | None = None,
 ) -> list[Alert]:
-    """Run deterministic security rules LS001-LS014 against parsed log events."""
+    """Run deterministic security rules LS001-LS015 against parsed log events."""
     cfg = thresholds or DetectionThresholds()
     allow_nets = _compile_allowlist(cfg.allowlist)
     alerts: list[Alert] = []
@@ -325,6 +349,7 @@ def detect_alerts(
     not_found_paths: dict[str, list[LogEvent]] = defaultdict(list)
     secrets_served: dict[str, list[tuple[str, LogEvent]]] = defaultdict(list)
     root_logins: dict[str, list[LogEvent]] = defaultdict(list)
+    ssrf_hits: dict[str, list[LogEvent]] = defaultdict(list)
 
     for idx, ev in enumerate(events):
         if _is_allowlisted(ev.src_ip, allow_nets):
@@ -353,6 +378,8 @@ def detect_alerts(
                     secrets_served[ev.src_ip].append((probed, ev))
             if families := exploit_payload_families(ev.uri or ev.target):
                 exploit_hits[ev.src_ip].append((families, ev))
+            if targets_cloud_metadata(ev.uri or ev.target):
+                ssrf_hits[ev.src_ip].append(ev)
         elif ev.event_type in ("dns_blocked", "dns_allowed"):
             if ev.event_type == "dns_blocked":
                 dns_blocks[ev.src_ip].append(ev)
@@ -688,6 +715,32 @@ def detect_alerts(
                     recommended_action=(
                         "Set 'PermitRootLogin no', log in as a named user and use sudo; "
                         f"confirm {ip} was expected."
+                    ),
+                )
+            )
+
+    # LS015: a request that names a cloud metadata service is after the host's credentials.
+    for ip, hits in ssrf_hits.items():
+        burst = _densest_window(hits, cfg.window_seconds)
+        if len(burst) >= cfg.http_ssrf_threshold:
+            statuses = sorted({ev.status for ev in burst})
+            alerts.append(
+                Alert(
+                    rule_id="LS015",
+                    severity=Severity.HIGH,
+                    source="caddy",
+                    title="Server-side request forgery against cloud metadata",
+                    src_ip=ip,
+                    evidence_count=len(burst),
+                    detail=(
+                        f"{len(burst)} request(s) naming a cloud metadata service "
+                        f"(HTTP {', '.join(statuses[:5])})."
+                    ),
+                    mitre_technique="T1552.005 (Unsecured Credentials: Cloud Instance Metadata)",
+                    nis2_reference="NIS2 Art. 21(2)(b) - Incident handling",
+                    recommended_action=(
+                        f"Block {ip}, check that no application fetched the address for it and "
+                        "rotate the host's cloud credentials if one did."
                     ),
                 )
             )

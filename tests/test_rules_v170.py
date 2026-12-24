@@ -1,0 +1,92 @@
+"""LS015 (cloud metadata SSRF) and the wider LS007/LS009/LS013 patterns."""
+
+from __future__ import annotations
+
+import time
+
+import pytest
+from test_rules_v160 import ATTACKER, BASE_TS, caddy, rule_alerts
+
+from log_sentinel.detector import detect_alerts
+from log_sentinel.models import AnalysisReport, Severity
+from log_sentinel.parsers import MAX_URI_LEN, parse_lines
+from log_sentinel.sarif import report_to_sarif
+
+
+def best_time(line: str) -> float:
+    """Seconds to parse and analyse one line: the best of five runs, so CI noise does not count."""
+    runs = []
+    for _ in range(5):
+        started = time.perf_counter()
+        detect_alerts(parse_lines([line]))
+        runs.append(time.perf_counter() - started)
+    return min(runs)
+
+
+def hostile(unit: str, prefix: str = "/?q=") -> str:
+    return caddy((prefix + unit * MAX_URI_LEN)[:MAX_URI_LEN])
+
+
+# --- LS015: server-side request forgery against cloud metadata -------------------------------
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "/fetch?url=http://169.254.169.254/latest/meta-data/",
+        "/fetch?url=http%3A%2F%2F169.254.169.254%2F",
+        "/fetch?url=http%253A%252F%252F169.254.169.254",
+        "/proxy/http://169.254.169.254.nip.io/",
+        "/fetch?url=http://[::ffff:169.254.169.254]/",
+        "/fetch?url=http://169.254.170.2/v2/credentials",
+        "/fetch?url=http://metadata.google.internal/computeMetadata/v1/",
+        "/fetch?url=http://2852039166/",
+        "/fetch?url=http://0xA9FEA9FE/",
+        "/latest/meta-data/iam/security-credentials/",
+        "/latest/user-data",
+    ],
+)
+def test_ls015_flags_a_request_for_cloud_metadata(uri: str) -> None:
+    (alert,) = rule_alerts([caddy(uri)], "LS015")
+    assert alert.severity is Severity.HIGH
+    assert alert.src_ip == ATTACKER
+    assert alert.mitre_technique.startswith("T1552.005")
+    assert "169.254" not in alert.detail  # payloads are not echoed into reports
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "/docs/metadata",
+        "/api/v1/latest",
+        "/fetch?url=http://169.254.1.1/",
+        "/fetch?url=http://1169.254.169.254.example.com/",
+        "/search?q=169.254.169.2540",
+        "/orders/2852039166",
+        "/assets/a9fea9fe.js",
+        "/blog/google-internal-metadata",
+    ],
+)
+def test_ls015_ignores_lookalikes(uri: str) -> None:
+    assert rule_alerts([caddy(uri)], "LS015") == []
+
+
+def test_ls015_groups_by_client_and_reports_the_statuses() -> None:
+    uri = "/fetch?url=http://169.254.169.254/"
+    lines = [caddy(uri, status=200), caddy(uri, BASE_TS + 1, status=403)]
+    (alert,) = rule_alerts(lines, "LS015")
+    assert alert.evidence_count == 2 and "200, 403" in alert.detail
+    assert rule_alerts(lines, "LS015", allowlist=(ATTACKER,)) == []
+    assert rule_alerts(lines, "LS015", http_ssrf_threshold=3) == []
+
+
+def test_ls015_reaches_sarif() -> None:
+    alerts = detect_alerts(parse_lines([caddy("/?u=http://169.254.169.254/")]))
+    report = report_to_sarif(AnalysisReport(target="access.log", events_parsed=1, alerts=alerts))
+    rules = {r["id"]: r for r in report["runs"][0]["tool"]["driver"]["rules"]}
+    assert "mitre:T1552.005" in rules["LS015"]["properties"]["tags"]
+
+
+@pytest.mark.parametrize("unit", ["169.254.169.", "1", "%2", "169.254.169.254x", "/latest/"])
+def test_ls015_stays_fast_on_a_hostile_line(unit: str) -> None:
+    assert best_time(hostile(unit)) < 0.010
