@@ -39,6 +39,8 @@ class LogEvent:
     uri: str = ""
     # Caddy only: requested virtual host, used to group upstream failures (LS010).
     host: str = ""
+    # How many times it happened: rsyslog folds identical messages into one line.
+    repeat: int = 1
 
 
 @dataclass(frozen=True)

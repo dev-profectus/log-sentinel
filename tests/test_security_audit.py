@@ -171,3 +171,53 @@ def test_an_ssh_user_name_cannot_fake_a_port_scan() -> None:
 )
 def test_genuine_lines_are_still_read(line: str, event_type: str) -> None:
     assert [event.event_type for event in parse_lines([line])] == [event_type]
+
+
+# --- S3: failures that syslog folds into one line -------------------------------------------
+
+
+def _repeated(count: object, message: str) -> str:
+    return f"Dec 24 10:00:01 h sshd[1]: message repeated {count} times: [ {message}]"
+
+
+FAILED = f"Failed password for root from {ATTACKER} port 22 ssh2"
+
+
+def test_a_repeated_message_counts_every_failure() -> None:
+    lines = [f"Dec 24 10:00:00 h sshd[1]: {FAILED}", _repeated(50, FAILED)]
+    [alert] = [a for a in _alerts(lines) if a.rule_id == "LS001"]
+    assert (alert.src_ip, alert.evidence_count) == (ATTACKER, 51)
+
+
+def test_repeated_failures_before_a_login_are_a_compromise() -> None:
+    accepted = f"Dec 24 10:00:02 h sshd[1]: Accepted password for bob from {ATTACKER} port 22 ssh2"
+    assert "LS002" in _rules([_repeated(4, FAILED), accepted])
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        f"Invalid user bob from {ATTACKER}",
+        f"Invalid user bob from {ATTACKER} port 22",
+        f"Failed password for invalid user x] y from {ATTACKER} port 22 ssh2",
+        f"Failed password for message repeated 9 times: [ from {ATTACKER} port 22 ssh2",
+    ],
+)
+def test_the_folded_message_is_read_like_a_plain_one(message: str) -> None:
+    events = parse_lines([_repeated(3, message)])
+    assert [event.src_ip for event in events] == [ATTACKER] * 3
+    assert events[0].target == parse_lines([f"Dec 24 10:00:00 h sshd[1]: {message}"])[0].target
+
+
+def test_an_absurd_repeat_count_is_capped() -> None:
+    assert len(parse_lines([_repeated("9" * 4_000, FAILED)])) == 1_000
+    started = time.perf_counter()
+    events = parse_lines([_repeated(1_000, FAILED)] * 4_000)
+    detect_alerts(events)
+    assert len(events) < 30_000
+    assert time.perf_counter() - started < 3
+
+
+@pytest.mark.parametrize("count", [0, -5, "x", ""])
+def test_an_odd_repeat_count_is_not_an_event(count: object) -> None:
+    assert parse_lines([_repeated(count, FAILED)]) == []

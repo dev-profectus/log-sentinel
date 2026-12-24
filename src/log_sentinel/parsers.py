@@ -6,6 +6,7 @@ import json
 import math
 import re
 from collections.abc import Iterable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -56,6 +57,10 @@ SSH_ACCEPT_RE = re.compile(
     r"Accepted (?:password|publickey|keyboard-interactive(?:/pam)?) "
     r"for (?P<user>.*) from " + _SSH_SOURCE.format("ip")
 )
+_REPEATED_RE = re.compile(r"message repeated (\d+) times: \[ ?(.*)\]\s*$", re.ASCII)
+MAX_REPEATS = 1_000
+# The same for a whole batch, so that a few KB of text cannot become millions of events.
+MAX_EXTRA_EVENTS = 20_000
 # A certificate's key ID is also client text, logged after the real address.
 SSH_CERT_ID_RE = re.compile(
     r"(?P<keep> ssh2: [\w-]+-CERT (?:SHA256|MD5):[\w+/=:]+) ID .*"
@@ -230,6 +235,11 @@ def parse_ssh_line(line: str) -> LogEvent | None:
 
 def _parse_sshd_message(message: str, raw: str, ts: float | None) -> LogEvent | None:
     """Parse the message that follows the sshd tag."""
+    if folded := _REPEATED_RE.match(message):
+        # Far more digits than the cap has: no need to convert them.
+        times = MAX_REPEATS if len(folded.group(1)) > 9 else int(folded.group(1))
+        event = _parse_sshd_message(folded.group(2), raw, ts) if times else None
+        return replace(event, repeat=min(times, MAX_REPEATS)) if event else None
     message = SSH_CERT_ID_RE.sub(r"\g<keep>", message)
     if match := SSH_FAIL_RE.match(message):
         user = match.group("user") or match.group("inv_user") or "unknown"
@@ -342,6 +352,7 @@ def parse_json_line(line: str, expected_source: str = "auto") -> LogEvent | None
 def parse_lines(lines: Iterable[str], source: str = "auto") -> list[LogEvent]:
     """Parse raw log lines for a given source (or auto-detect per line)."""
     events: list[LogEvent] = []
+    extra = MAX_EXTRA_EVENTS
     for line in lines:
         event: LogEvent | None = None
         if source == "ssh":
@@ -357,7 +368,9 @@ def parse_lines(lines: Iterable[str], source: str = "auto") -> list[LogEvent]:
                 or parse_ufw_line(line)
             )
         if event is not None:
-            events.append(event)
+            repeats = min(event.repeat - 1, extra)
+            extra -= repeats
+            events.extend([event] * (1 + repeats))
     return events
 
 
