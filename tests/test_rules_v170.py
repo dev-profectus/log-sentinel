@@ -9,8 +9,11 @@ from test_rules_v160 import ATTACKER, BASE_TS, caddy, rule_alerts
 
 from log_sentinel.detector import detect_alerts, sensitive_path_probe
 from log_sentinel.models import AnalysisReport, Severity
-from log_sentinel.parsers import MAX_URI_LEN, parse_lines
+from log_sentinel.parsers import parse_lines
 from log_sentinel.sarif import report_to_sarif
+
+# test_security_audit.py checks that far longer ones still take linear time.
+LONG_URI = 4096
 
 
 def best_time(line: str) -> float:
@@ -24,7 +27,7 @@ def best_time(line: str) -> float:
 
 
 def hostile(unit: str, prefix: str = "/?q=") -> str:
-    return caddy((prefix + unit * MAX_URI_LEN)[:MAX_URI_LEN])
+    return caddy((prefix + unit * LONG_URI)[:LONG_URI])
 
 
 # --- LS015: server-side request forgery against cloud metadata -------------------------------

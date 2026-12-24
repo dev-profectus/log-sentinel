@@ -10,7 +10,7 @@ import pytest
 
 from log_sentinel.detector import DetectionThresholds, detect_alerts, exploit_payload_families
 from log_sentinel.models import Alert, AnalysisReport, Severity
-from log_sentinel.parsers import MAX_FIELD_LEN, MAX_URI_LEN, parse_lines
+from log_sentinel.parsers import MAX_FIELD_LEN, MAX_JSON_LINE_LEN, parse_lines
 from log_sentinel.sarif import FINGERPRINT_KEY, report_to_sarif
 
 # Documentation-only addresses (RFC 5737) and domains (RFC 2606).
@@ -106,7 +106,7 @@ def test_ls009_finds_payloads_beyond_the_display_limit() -> None:
     uri = "/search?q=" + "a" * (MAX_FIELD_LEN * 3) + "&file=/etc/passwd"
     (event,) = parse_lines([caddy(uri)])
     assert len(event.target) == MAX_FIELD_LEN
-    assert len(event.uri) == len(uri) <= MAX_URI_LEN
+    assert len(event.uri) == len(uri)
     assert len(rule_alerts([caddy(uri)], "LS009")) == 1
 
 
@@ -128,9 +128,10 @@ def test_ls009_matching_stays_fast_on_hostile_input(uri: str) -> None:
     assert time.perf_counter() - started < 1.0
 
 
-def test_ls009_parser_bounds_very_long_uris() -> None:
-    (event,) = parse_lines([caddy("/" + "a" * 10_000)])
-    assert len(event.uri) == MAX_URI_LEN
+def test_ls009_parser_keeps_very_long_uris_up_to_the_line_limit() -> None:
+    (event,) = parse_lines([caddy("/" + "a" * 100_000)])
+    assert len(event.uri) == 100_001
+    assert parse_lines([caddy("/" + "a" * MAX_JSON_LINE_LEN)]) == []
 
 
 @pytest.mark.parametrize("entry", [ATTACKER, "203.0.113.0/24"])

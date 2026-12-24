@@ -11,6 +11,7 @@ from dataclasses import dataclass, replace
 from urllib.parse import unquote
 
 from log_sentinel.models import SEVERITY_RANK, Alert, LogEvent, Severity
+from log_sentinel.parsers import MAX_FIELD_LEN
 
 IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
 
@@ -432,22 +433,23 @@ def detect_alerts(
         elif ev.event_type == "ufw_block":
             ufw_blocks[ev.src_ip].append(ev)
         elif ev.event_type == "http_request":
+            uri = ev.uri or ev.target
             if ev.status in ("401", "403", "404"):
                 http_errors[ev.src_ip].append(ev)
                 if ev.status == "404":
                     # Keyed by path alone, so that '?x=1' and '?x=2' are one resource.
-                    path = ev.target.split("?", 1)[0].split("#", 1)[0]
+                    path = uri.split("?", 1)[0].split("#", 1)[0]
                     not_found_paths[ev.src_ip].append(replace(ev, target=path))
             elif len(ev.status) == 3 and ev.status.startswith("5"):
                 server_errors[ev.host].append(ev)
             # Any status counts: a 200 on /.env is worse than a 404.
-            if (probed := sensitive_path_probe(ev.target)) is not None:
+            if (probed := sensitive_path_probe(uri)) is not None:
                 path_probes[ev.src_ip].append((probed, ev))
                 if probed in SECRET_PATHS and ev.status.startswith("2"):
                     secrets_served[ev.src_ip].append((probed, ev))
-            if families := exploit_payload_families(ev.uri or ev.target):
+            if families := exploit_payload_families(uri):
                 exploit_hits[ev.src_ip].append((families, ev))
-            if targets_cloud_metadata(ev.uri or ev.target):
+            if targets_cloud_metadata(uri):
                 ssrf_hits[ev.src_ip].append(ev)
         elif ev.event_type in ("dns_blocked", "dns_allowed"):
             if ev.event_type == "dns_blocked":
@@ -719,6 +721,7 @@ def detect_alerts(
         burst = _densest_distinct_target_window(misses, cfg.window_seconds)
         paths = sorted({e.target for e in burst})
         if len(paths) >= cfg.http_enum_path_threshold:
+            shown = ", ".join(path[:MAX_FIELD_LEN] for path in paths[:4])
             alerts.append(
                 Alert(
                     rule_id="LS012",
@@ -728,7 +731,7 @@ def detect_alerts(
                     src_ip=ip,
                     evidence_count=len(burst),
                     detail=(
-                        f"{len(paths)} distinct paths answered 404 (e.g. {', '.join(paths[:4])})."
+                        f"{len(paths)} distinct paths answered 404 (e.g. {shown})."
                     ),
                     mitre_technique="T1595.003 (Active Scanning: Wordlist Scanning)",
                     nis2_reference="NIS2 Art. 21(2)(b) - Incident handling",

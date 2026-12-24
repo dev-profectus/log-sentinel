@@ -280,7 +280,8 @@ def analyze(
         window_seconds=req.window_seconds,
         allowlist=tuple(req.allowlist),
     )
-    events = parse_lines(req.logs.splitlines(), source=req.source)
+    # Not splitlines(): it also splits at characters that a client can put inside a line.
+    events = parse_lines(req.logs.split("\n"), source=req.source)
     alerts = detect_alerts(events, thresholds=thresholds)
 
     with _METRICS_LOCK:

@@ -14,8 +14,9 @@ from log_sentinel.models import LogEvent
 
 MAX_LINE_LEN = 4096
 MAX_FIELD_LEN = 120
-# Exploit payloads are often appended to long URIs, so matching needs more than a display field.
-MAX_URI_LEN = 4096
+# The client decides how long a request line gets: Caddy accepts 1 MB of headers and logs them.
+# A longer line than this is skipped, so the limit has to stay out of an attacker's reach.
+MAX_JSON_LINE_LEN = 2 * 1024 * 1024
 # RFC 1035 limit for a full domain name; LS008 needs the whole query to find the base domain.
 MAX_QNAME_LEN = 253
 
@@ -72,7 +73,7 @@ PAM_USER_RE = re.compile(r"\buser=(\S+)")
 UFW_KV_RE = re.compile(r"\b(SRC|DST|PROTO|DPT)=(\S+)")
 
 
-def _clean_field(value: str, max_len: int = MAX_FIELD_LEN) -> str:
+def _clean_field(value: str, max_len: int | None = MAX_FIELD_LEN) -> str:
     """Strip control characters and bound untrusted log field lengths."""
     cleaned = "".join(ch if (32 <= ord(ch) < 127 or ord(ch) >= 160) else " " for ch in value)
     return " ".join(cleaned.split())[:max_len]
@@ -242,7 +243,7 @@ def parse_ufw_line(line: str) -> LogEvent | None:
 def parse_json_line(line: str, expected_source: str = "auto") -> LogEvent | None:
     """Parse Caddy JSON access logs or AdGuard Home JSONL query logs."""
     stripped = line.strip()
-    if not stripped.startswith("{") or len(stripped) > MAX_LINE_LEN * 4:
+    if not stripped.startswith("{") or len(stripped) > MAX_JSON_LINE_LEN:
         return None
     try:
         obj = json.loads(stripped)
@@ -259,7 +260,8 @@ def parse_json_line(line: str, expected_source: str = "auto") -> LogEvent | None
         raw_ip = str(req.get("client_ip") or req.get("remote_ip") or "").strip()
         ip = _normalize_client_ip(raw_ip)
         status = str(obj.get("status", "")).strip()
-        full_uri = _clean_field(str(req.get("uri", "/")), MAX_URI_LEN)
+        # The rules read all of it: a payload may follow any amount of padding.
+        full_uri = _clean_field(str(req.get("uri", "/")), None)
         uri = full_uri[:MAX_FIELD_LEN]
         if ip and status:
             return LogEvent(
@@ -317,5 +319,5 @@ def parse_lines(lines: Iterable[str], source: str = "auto") -> list[LogEvent]:
 
 def parse_log_file(path: Path, source: str = "auto") -> list[LogEvent]:
     """Stream a UTF-8 log file line-by-line and return normalized LogEvent entries."""
-    with path.open("r", encoding="utf-8", errors="replace") as fh:
+    with path.open("r", encoding="utf-8", errors="replace", newline="\n") as fh:
         return parse_lines(fh, source=source)
