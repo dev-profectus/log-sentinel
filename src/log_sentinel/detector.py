@@ -115,11 +115,19 @@ def _decode_uri(uri: str) -> str:
     return " ".join(text.split())
 
 
+# Stream wrappers in a parameter value: the application is asked to open something else.
+_FILE_WRAPPERS: tuple[str, ...] = ("=php://", "=file://", "=phar://", "=data://", "=expect://")
+# A letter after the name makes it another file ("/etc/shadows").
+_SENSITIVE_FILE_RE = re.compile(
+    r"(?:/etc/passwd|/etc/shadow|/proc/self/environ|/windows/win\.ini)(?![a-z])"
+)
+
+
 def exploit_payload_families(uri: str) -> set[str]:
     """Return the exploit payload families found in a request URI (LS009).
 
-    Only plain substring tests and a single-character-class split are used, so the cost is
-    linear in the URI length and no input can trigger catastrophic backtracking.
+    Substring tests and patterns whose repetitions are bounded, so the cost is linear in the
+    URI length and no input can trigger catastrophic backtracking.
     """
     text = _decode_uri(uri)
     found: set[str] = set()
@@ -134,8 +142,12 @@ def exploit_payload_families(uri: str) -> set[str]:
         found.add("script injection")
     if "${jndi:" in text:
         found.add("JNDI lookup")
-    if "/etc/passwd" in text:
+    if _SENSITIVE_FILE_RE.search(text):
         found.add("sensitive file read")
+    if any(wrapper in text for wrapper in _FILE_WRAPPERS):
+        found.add("local file inclusion")
+    if "\x00" in text:
+        found.add("null byte")
     if any(marker in text for marker in ("?cmd=", "&cmd=", ";cmd=")):
         found.add("command parameter")
     return found

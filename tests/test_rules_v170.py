@@ -90,3 +90,46 @@ def test_ls015_reaches_sarif() -> None:
 @pytest.mark.parametrize("unit", ["169.254.169.", "1", "%2", "169.254.169.254x", "/latest/"])
 def test_ls015_stays_fast_on_a_hostile_line(unit: str) -> None:
     assert best_time(hostile(unit)) < 0.010
+
+
+# --- LS009: local file inclusion -------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "uri, family",
+    [
+        ("/view?page=php://filter/convert.base64-encode/resource=index", "local file inclusion"),
+        ("/view?page=PHP%3A%2F%2Finput", "local file inclusion"),
+        ("/view?url=file:///etc/hostname", "local file inclusion"),
+        ("/view?page=phar://upload.jpg/x", "local file inclusion"),
+        ("/view?f=/proc/self/environ", "sensitive file read"),
+        ("/view?f=/etc/shadow", "sensitive file read"),
+        ("/view?f=c:%5Cwindows%5Cwin.ini", "sensitive file read"),
+        ("/view?f=report.pdf%00.png", "null byte"),
+    ],
+)
+def test_ls009_flags_file_inclusion(uri: str, family: str) -> None:
+    (alert,) = rule_alerts([caddy(uri)], "LS009")
+    assert family in alert.detail
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        "/docs/file-handling",
+        "/u/profile:///settings",
+        "/view?page=index.php",
+        "/view?f=report.pdf",
+        "/etc/shadows-of-war",
+        "/proc/self-service",
+        "/help/windows-and-win.initiative",
+        "/price?q=100%25",
+    ],
+)
+def test_ls009_ignores_harmless_file_names(uri: str) -> None:
+    assert rule_alerts([caddy(uri)], "LS009") == []
+
+
+@pytest.mark.parametrize("unit", ["=php:/", "=file:", "/etc/", "%00", "/windows/"])
+def test_ls009_file_inclusion_stays_fast_on_a_hostile_line(unit: str) -> None:
+    assert best_time(hostile(unit)) < 0.010
