@@ -106,6 +106,18 @@ def format_markdown_report(report: AnalysisReport, ai_summary: str | None = None
     return "\n".join(lines)
 
 
+def format_jsonl_report(report: AnalysisReport, ai_summary: str | None = None) -> str:
+    """Render JSON Lines for log shippers: one object per alert, then one summary object."""
+    records = [{"type": "alert", "target": report.target, **a.to_dict()} for a in report.alerts]
+    summary = report.to_dict()
+    del summary["alerts"]
+    if ai_summary:
+        summary["ai_summary"] = ai_summary
+    records.append({"type": "summary", **summary})
+    # ensure_ascii (the default) keeps U+2028 and friends from splitting a record.
+    return "\n".join(json.dumps(record) for record in records)
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="log-sentinel",
@@ -120,9 +132,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--format",
-        choices=("text", "json", "markdown", "sarif", "html"),
+        choices=("text", "json", "jsonl", "markdown", "sarif", "html"),
         default="text",
-        help="Output format: text, json, markdown, sarif (SARIF 2.1.0), or html (default: text).",
+        help="Output format: text, json, jsonl, markdown, sarif (2.1.0) or html (default: text).",
     )
     parser.add_argument(
         "-o",
@@ -236,6 +248,8 @@ def main(argv: list[str] | None = None) -> int:
         if ai_summary:
             payload["ai_summary"] = ai_summary
         rendered = json.dumps(payload, indent=2)
+    elif args.format == "jsonl":
+        rendered = format_jsonl_report(report, ai_summary=ai_summary)
     elif args.format == "markdown":
         rendered = format_markdown_report(report, ai_summary=ai_summary)
     elif args.format == "sarif":
