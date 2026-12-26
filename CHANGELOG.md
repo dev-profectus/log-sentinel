@@ -1,6 +1,11 @@
 # Changelog
 
 ## [Unreleased]
+### Added
+- Nginx / Apache `combined` and `common` access logs (`--source combined`, also auto-detected). A line that begins with an address is never read as an SSH or firewall event.
+- **LS016** (`HIGH`, `MITRE T1110` / `NIS2 Art. 21(2)(i)`): `http_auth_fail_threshold` (default 10) requests answered `401`/`403` on one authentication endpoint by one address within `http_auth_window_seconds` (default 300).
+- `--format jsonl`: one object per alert, then a summary object.
+- `top_source_ips` in the JSON and JSON Lines reports, and a line for them in the text report.
 
 ## [1.6.1] - 2026-12-24
 ### Security
