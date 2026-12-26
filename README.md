@@ -13,7 +13,7 @@
 
 ```mermaid
 flowchart LR
-    Logs["OpenSSH / UFW / Caddy / AdGuard Logs"] --> Parser["Normalized Log Parsers"]
+    Logs["OpenSSH / UFW / Caddy / Nginx / Apache / AdGuard Logs"] --> Parser["Normalized Log Parsers"]
     Parser --> Det["Deterministic Engine (LS001–LS015)<br/>0% GPU · MITRE ATT&CK + NIS2"]
     Det --> Out["CLI (Text / JSON / Markdown / SARIF / HTML) & FastAPI /analyze"]
     Det -. "Optional --ai / use_ai=true" .-> Ollama["Local Ollama LLM<br/>(24/7 CPU or On-Demand GPU)"]
@@ -63,6 +63,12 @@ docker run --rm -p 127.0.0.1:8000:8000 ghcr.io/dev-profectus/log-sentinel:latest
 ```
 
 ---
+
+### Nginx and Apache access logs
+```bash
+log-sentinel /var/log/nginx/access.log --source combined
+```
+The `combined` and `common` formats, also auto-detected. The client address is the first field: behind a proxy, configure the server to write the real one there. A line that begins with an address is never read as an SSH or firewall event, whatever its user name or user agent says. The HTTP rules apply as they do to Caddy; these formats carry no virtual host, so `LS010` groups them as `unknown host`.
 
 ### SARIF 2.1.0 for CI and SIEM Pipelines
 ```bash
