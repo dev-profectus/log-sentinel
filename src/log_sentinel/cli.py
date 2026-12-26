@@ -109,14 +109,14 @@ def format_markdown_report(report: AnalysisReport, ai_summary: str | None = None
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="log-sentinel",
-        description="Deterministic Mini-SIEM log analyzer (SSH, UFW, Caddy, AdGuard).",
+        description="Deterministic Mini-SIEM for SSH, UFW, Caddy, Nginx/Apache and AdGuard logs.",
     )
     parser.add_argument("target", type=Path, help="Path to a log file to analyze.")
     parser.add_argument(
         "--source",
-        choices=("auto", "ssh", "ufw", "caddy", "adguard"),
+        choices=("auto", "ssh", "ufw", "caddy", "combined", "adguard"),
         default="auto",
-        help="Log source format (default: auto).",
+        help="Log source format; combined is Nginx/Apache (default: auto).",
     )
     parser.add_argument(
         "--format",

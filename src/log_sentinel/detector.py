@@ -531,7 +531,7 @@ def detect_alerts(
                 Alert(
                     rule_id="LS004",
                     severity=Severity.MEDIUM,
-                    source="caddy",
+                    source=burst[0].source,
                     title="Reverse-proxy HTTP probing or auth error burst",
                     src_ip=ip,
                     evidence_count=len(burst),
@@ -593,7 +593,7 @@ def detect_alerts(
                 Alert(
                     rule_id="LS007",
                     severity=Severity.HIGH,
-                    source="caddy",
+                    source=burst[0].source,
                     title="Sensitive path probing on reverse proxy",
                     src_ip=ip,
                     evidence_count=len(burst),
@@ -640,7 +640,7 @@ def detect_alerts(
                 Alert(
                     rule_id="LS009",
                     severity=Severity.HIGH,
-                    source="caddy",
+                    source=burst[0].source,
                     title="Exploit payload in web request",
                     src_ip=ip,
                     evidence_count=len(burst),
@@ -668,7 +668,7 @@ def detect_alerts(
                 Alert(
                     rule_id="LS010",
                     severity=Severity.MEDIUM,
-                    source="caddy",
+                    source=burst[0].source,
                     title="Upstream HTTP 5xx error burst",
                     src_ip=top_ip if len(clients) == 1 else "multiple",
                     evidence_count=len(burst),
@@ -722,7 +722,7 @@ def detect_alerts(
                 Alert(
                     rule_id="LS012",
                     severity=Severity.MEDIUM,
-                    source="caddy",
+                    source=burst[0].source,
                     title="Web path enumeration (directory brute-forcing)",
                     src_ip=ip,
                     evidence_count=len(burst),
@@ -747,7 +747,7 @@ def detect_alerts(
                 Alert(
                     rule_id="LS013",
                     severity=Severity.CRITICAL,
-                    source="caddy",
+                    source=burst[0].source,
                     title="Secret or source file served to a web client",
                     src_ip=ip,
                     evidence_count=len(burst),
@@ -796,7 +796,7 @@ def detect_alerts(
                 Alert(
                     rule_id="LS015",
                     severity=Severity.HIGH,
-                    source="caddy",
+                    source=burst[0].source,
                     title="Server-side request forgery against cloud metadata",
                     src_ip=ip,
                     evidence_count=len(burst),

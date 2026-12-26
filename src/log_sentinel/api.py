@@ -198,7 +198,7 @@ _METRICS["alerts_by_rule"].update({rule["rule_id"]: 0 for rule in RULES_CATALOG}
 class AnalyzeRequest(BaseModel):
     """Payload accepted by POST /analyze."""
 
-    source: Literal["auto", "ssh", "ufw", "caddy", "adguard"] = "auto"
+    source: Literal["auto", "ssh", "ufw", "caddy", "combined", "adguard"] = "auto"
     logs: str = Field(..., min_length=1, max_length=500_000)
     use_ai: bool = False
     ollama_model: str | None = Field(default=None, max_length=64)

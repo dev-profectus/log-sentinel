@@ -1,13 +1,14 @@
-"""Log parsers for OpenSSH/PAM, UFW, Caddy JSON access logs, and AdGuard Home query logs."""
+"""Log parsers for OpenSSH/PAM, UFW, Caddy JSON, Nginx/Apache combined and AdGuard Home logs."""
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import math
 import re
 from collections.abc import Iterable
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -354,6 +355,80 @@ def parse_json_line(line: str, expected_source: str = "auto") -> LogEvent | None
     return None
 
 
+# The Nginx "combined" and Apache "common"/"combined" access log formats. The server writes the
+# address first; everything the client chooses comes later. Both servers escape '"' in what a
+# client sends, so the first bare quote opens the request, and the time right before it is the
+# server's own, whatever a Basic auth user name pretends to be.
+COMBINED_RE = re.compile(
+    r"(?P<ip>[0-9A-Fa-f:.]{2,45}) \S+ [^\"]* "
+    r"\[(?P<day>\d{2})/(?P<mon>[A-Z][a-z]{2})/(?P<year>\d{4}):"
+    r"(?P<h>\d{2}):(?P<m>\d{2}):(?P<s>\d{2}) (?P<tz>[+-]\d{4})\] "
+    r'"(?P<request>[^"\\]*(?:\\.[^"\\]*)*)" (?P<status>\d{3}) (?:\d+|-)(?=\s|$)',
+    re.ASCII,
+)
+_LOG_ESCAPE_RE = re.compile(r'\\(?:x([0-9A-Fa-f]{2})|(["\\]))')
+
+
+def _starts_with_address(line: str) -> bool:
+    """True when a line begins like an access log; no syslog line begins with an address."""
+    try:
+        ipaddress.ip_address(line[:46].split(" ", 1)[0])
+    except ValueError:
+        return False
+    return True
+
+
+def _combined_timestamp(match: re.Match[str]) -> float | None:
+    month = _MONTHS.get(match["mon"])
+    if month is None:
+        return None
+    tz = match["tz"]
+    offset = timedelta(hours=int(tz[1:3]), minutes=int(tz[3:]))
+    try:
+        return datetime(
+            int(match["year"]),
+            month,
+            int(match["day"]),
+            int(match["h"]),
+            int(match["m"]),
+            int(match["s"]),
+            tzinfo=timezone(-offset if tz[0] == "-" else offset),
+        ).timestamp()
+    except (ValueError, OverflowError):
+        return None
+
+
+def parse_combined_line(line: str) -> LogEvent | None:
+    """Parse one Nginx or Apache access log line (combined or common format)."""
+    if len(line) > MAX_JSON_LINE_LEN or (match := COMBINED_RE.match(line)) is None:
+        return None
+    try:
+        ipaddress.ip_address(match["ip"])
+    except ValueError:
+        return None
+    request = _LOG_ESCAPE_RE.sub(
+        lambda m: chr(int(m[1], 16)) if m[1] else m[2], match["request"]
+    )
+    _method, separator, target = request.partition(" ")
+    if not separator:  # not a request line at all, such as a TLS handshake on port 80
+        target = request
+    head, _, protocol = target.rpartition(" ")
+    if head and protocol.startswith("HTTP/"):
+        target = head
+    # As with Caddy, the rules read all of it: a payload may follow any amount of padding.
+    full_uri = _clean_field(target, None)
+    return LogEvent(
+        source="combined",
+        event_type="http_request",
+        src_ip=match["ip"],
+        target=full_uri[:MAX_FIELD_LEN],
+        status=match["status"],
+        raw=line[:MAX_LINE_LEN].strip(),
+        timestamp=_combined_timestamp(match),
+        uri=full_uri,
+    )
+
+
 def parse_lines(lines: Iterable[str], source: str = "auto") -> list[LogEvent]:
     """Parse raw log lines for a given source (or auto-detect per line)."""
     events: list[LogEvent] = []
@@ -366,6 +441,11 @@ def parse_lines(lines: Iterable[str], source: str = "auto") -> list[LogEvent]:
             event = parse_ufw_line(line)
         elif source in ("caddy", "adguard"):
             event = parse_json_line(line, expected_source=source)
+        elif source == "combined":
+            event = parse_combined_line(line)
+        elif _starts_with_address(line):
+            # Never handed to the other parsers: the client wrote much of this line.
+            event = parse_combined_line(line)
         else:
             event = (
                 parse_json_line(line, expected_source="auto")
