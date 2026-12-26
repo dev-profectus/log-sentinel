@@ -189,6 +189,13 @@ RULES_CATALOG: list[dict[str, str]] = [
         "mitre_technique": "T1552.005 (Unsecured Credentials: Cloud Instance Metadata API)",
         "nis2_reference": "NIS2 Art. 21(2)(b)",
     },
+    {
+        "rule_id": "LS016",
+        "severity": "HIGH",
+        "source": "caddy",
+        "mitre_technique": "T1110 (Brute Force)",
+        "nis2_reference": "NIS2 Art. 21(2)(i)",
+    },
 ]
 
 # Every catalogued rule is exposed from the start, so scrapers see a 0 before the first alert.
@@ -307,7 +314,7 @@ async def analyze(
     req: AnalyzeRequest,
     x_api_key: Annotated[str | None, Header()] = None,
 ) -> dict[str, Any]:
-    """Parse raw logs, run deterministic rules LS001-LS015, and optionally triage via Ollama."""
+    """Parse raw logs, run deterministic rules LS001-LS016, and optionally triage via Ollama."""
     _check_api_key(x_api_key)
     loop = asyncio.get_running_loop()
     events_parsed, alerts = await loop.run_in_executor(_ANALYSES, _analyze_logs, req)

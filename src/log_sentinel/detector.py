@@ -40,6 +40,9 @@ class DetectionThresholds:
     http_secret_served_threshold: int = 1
     ssh_root_login_threshold: int = 1
     http_ssrf_threshold: int = 1
+    http_auth_fail_threshold: int = 10
+    # A burst rule like LS010: windowed even when no global window is set.
+    http_auth_window_seconds: int = 300
     window_seconds: int | None = None
     allowlist: tuple[str, ...] = ()
 
@@ -210,6 +213,43 @@ def exploit_payload_families(uri: str) -> set[str]:
     if any(marker in text for marker in ("?cmd=", "&cmd=", ";cmd=")):
         found.add("command parameter")
     return found
+
+
+# Path segments of endpoints that check a password or a token.
+_AUTH_SEGMENTS: frozenset[str] = frozenset(
+    {
+        "admin",
+        "auth",
+        "authenticate",
+        "log-in",
+        "login",
+        "login.php",
+        "oauth",
+        "oauth2",
+        "session",
+        "sessions",
+        "sign-in",
+        "sign_in",
+        "signin",
+        "token",
+        "wp-admin",
+        "wp-login.php",
+        "xmlrpc.php",
+    }
+)
+
+
+def auth_endpoint(uri: str) -> str | None:
+    """Return the normalised path when a request URI is an authentication endpoint (LS016).
+
+    Whole segments only, so '/authors' and '/tokens-guide' are not. No pattern matching: the
+    cost is linear in the URI length.
+    """
+    path = unquote(uri.split("?", 1)[0].split("#", 1)[0]).replace("\\", "/").lower()
+    segments = [s for s in path.split("/") if s]
+    if any(s in _AUTH_SEGMENTS or s.startswith("phpmyadmin") for s in segments):
+        return "/" + "/".join(segments)
+    return None
 
 
 # The metadata services of cloud hosts hand out credentials to whoever on the machine asks.
@@ -395,7 +435,7 @@ def detect_alerts(
     events: list[LogEvent],
     thresholds: DetectionThresholds | None = None,
 ) -> list[Alert]:
-    """Run deterministic security rules LS001-LS015 against parsed log events."""
+    """Run deterministic security rules LS001-LS016 against parsed log events."""
     cfg = thresholds or DetectionThresholds()
     allow_nets = _compile_allowlist(cfg.allowlist)
     alerts: list[Alert] = []
@@ -414,6 +454,7 @@ def detect_alerts(
     secrets_served: dict[str, list[tuple[str, LogEvent]]] = defaultdict(list)
     root_logins: dict[str, list[LogEvent]] = defaultdict(list)
     ssrf_hits: dict[str, list[LogEvent]] = defaultdict(list)
+    auth_fails: dict[tuple[str, str], list[LogEvent]] = defaultdict(list)
 
     for idx, ev in enumerate(events):
         if _is_allowlisted(ev.src_ip, allow_nets):
@@ -445,6 +486,8 @@ def detect_alerts(
                 exploit_hits[ev.src_ip].append((families, ev))
             if targets_cloud_metadata(uri):
                 ssrf_hits[ev.src_ip].append(ev)
+            if ev.status in ("401", "403") and (endpoint := auth_endpoint(uri)) is not None:
+                auth_fails[(ev.src_ip, endpoint)].append(ev)
         elif ev.event_type in ("dns_blocked", "dns_allowed"):
             if ev.event_type == "dns_blocked":
                 dns_blocks[ev.src_ip].append(ev)
@@ -810,6 +853,31 @@ def detect_alerts(
                         f"Block {ip}, check that no application fetched the address for it and "
                         "rotate the host's cloud credentials if one did."
                     ),
+                )
+            )
+
+    # LS016: many refused logins on one endpoint. LS004 counts errors on any path; this one
+    # says which door is being tried.
+    for (ip, endpoint), fails in auth_fails.items():
+        burst = _densest_window(fails, cfg.window_seconds or cfg.http_auth_window_seconds)
+        if len(burst) >= cfg.http_auth_fail_threshold:
+            shown = endpoint[:MAX_FIELD_LEN]
+            alerts.append(
+                Alert(
+                    rule_id="LS016",
+                    severity=Severity.HIGH,
+                    source=burst[0].source,
+                    title="HTTP authentication brute force or credential stuffing",
+                    src_ip=ip,
+                    evidence_count=len(burst),
+                    detail=f"{len(burst)} requests refused (401/403) on {shown}.",
+                    mitre_technique="T1110 (Brute Force)",
+                    nis2_reference="NIS2 Art. 21(2)(i) - Access control policies",
+                    recommended_action=(
+                        f"Rate-limit or block {ip}, require MFA on {shown} and check for a "
+                        "later successful login."
+                    ),
+                    resource=shown,
                 )
             )
 
