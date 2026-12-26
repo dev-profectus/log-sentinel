@@ -64,6 +64,12 @@ docker run --rm -p 127.0.0.1:8000:8000 ghcr.io/dev-profectus/log-sentinel:latest
 
 ---
 
+### JSON Lines
+```bash
+log-sentinel /var/log/auth.log --format jsonl --fail-on none
+```
+One `{"type":"alert", ...}` object per line, then one `{"type":"summary", ...}` with `events_parsed`, `alerts_count` and `top_source_ips`. The same top five addresses (worst severity first, then alerts, then evidence) are in the `json` and `text` reports.
+
 ### Nginx and Apache access logs
 ```bash
 log-sentinel /var/log/nginx/access.log --source combined
