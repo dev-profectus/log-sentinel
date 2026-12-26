@@ -90,10 +90,37 @@ class AnalysisReport:
         min_rank = SEVERITY_RANK[threshold]
         return any(SEVERITY_RANK[a.severity] >= min_rank for a in self.alerts)
 
+    def top_source_ips(self, limit: int = 5) -> list[dict[str, Any]]:
+        """The addresses behind the worst alerts: by severity, then alerts, then evidence."""
+        by_ip: dict[str, list[Alert]] = {}
+        for alert in self.alerts:
+            # "local" (sudo) and "multiple" (a 5xx burst) are not addresses to act on.
+            if alert.src_ip not in ("", "local", "multiple"):
+                by_ip.setdefault(alert.src_ip, []).append(alert)
+        rows = [
+            {
+                "src_ip": ip,
+                "max_severity": max((a.severity for a in found), key=SEVERITY_RANK.__getitem__),
+                "alerts": len(found),
+                "evidence_count": sum(a.evidence_count for a in found),
+            }
+            for ip, found in by_ip.items()
+        ]
+        rows.sort(
+            key=lambda r: (
+                -SEVERITY_RANK[r["max_severity"]],
+                -r["alerts"],
+                -r["evidence_count"],
+                r["src_ip"],
+            )
+        )
+        return [{**row, "max_severity": row["max_severity"].value} for row in rows[:limit]]
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "target": self.target,
             "events_parsed": self.events_parsed,
             "alerts_count": len(self.alerts),
+            "top_source_ips": self.top_source_ips(),
             "alerts": [a.to_dict() for a in self.alerts],
         }

@@ -29,6 +29,12 @@ def format_text_report(report: AnalysisReport, ai_summary: str | None = None) ->
         lines.append("  [OK] No suspicious patterns detected.")
         return "\n".join(lines)
 
+    if top := report.top_source_ips():
+        shown = ", ".join(
+            f"{r['src_ip']} ({r['alerts']} alert(s), {r['max_severity']})" for r in top
+        )
+        lines.append(f"Top source IPs: {shown}")
+
     for a in report.alerts:
         lines.append(f"  [{a.severity.value:<8}] {a.rule_id} ({a.source}) | src={a.src_ip}")
         lines.append(f"             {a.title} — {a.detail}")
