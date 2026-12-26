@@ -1,6 +1,8 @@
 # Changelog
 
 ## [Unreleased]
+
+## [1.7.0] - 2026-12-26
 ### Added
 - Nginx / Apache `combined` and `common` access logs (`--source combined`, also auto-detected). A line that begins with an address is never read as an SSH or firewall event.
 - **LS016** (`HIGH`, `MITRE T1110` / `NIS2 Art. 21(2)(i)`): `http_auth_fail_threshold` (default 10) requests answered `401`/`403` on one authentication endpoint by one address within `http_auth_window_seconds` (default 300).
