@@ -3,6 +3,7 @@
 ## [Unreleased]
 ### Security
 - An access-log line whose user name holds an escaped quote, as Apache writes it, was dropped, so those requests escaped every rule.
+- **LS016** counts a login path with and without `;parameters` as one, and a decoded path can no longer put line breaks or terminal escapes into a report.
 
 ## [1.7.0] - 2026-12-26
 ### Added

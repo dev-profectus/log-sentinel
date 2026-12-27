@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
+import json
 import time
 
 import pytest
 
+from log_sentinel.cli import (
+    format_jsonl_report,
+    format_markdown_report,
+    format_text_report,
+)
 from log_sentinel.detector import detect_alerts
+from log_sentinel.models import AnalysisReport
 from log_sentinel.parsers import parse_lines
 
 
@@ -33,6 +40,28 @@ def test_a_user_name_cannot_fake_the_time_and_request() -> None:
     fake = 'x [01/Jan/2020:00:00:00 +0000] \\"GET /ok HTTP/1.1\\" 200 1'
     (event,) = parse_lines([_line(user=fake)])
     assert (event.target, event.status) == ("/login", "401")
+
+
+# Java servers ignore ";name=value" in a path segment, so it still reaches the login.
+def test_path_parameters_do_not_split_the_brute_force_count() -> None:
+    assert "LS016" in _rules([_line(f"/login;v={i}", second=i) for i in range(10)])
+
+
+def test_ls016_needs_exactly_the_threshold() -> None:
+    assert "LS016" not in _rules([_line(second=i) for i in range(9)])
+    assert "LS016" in _rules([_line(second=i) for i in range(10)])
+
+
+def test_decoded_paths_put_no_control_characters_in_any_report() -> None:
+    uri = "/login/%0A%0D%1b%5B2J%E2%80%A8%23%23forged"
+    alerts = detect_alerts(parse_lines([_line(uri, second=i) for i in range(10)]))
+    report = AnalysisReport(target="access.log", events_parsed=10, alerts=alerts)
+    for render in (format_text_report, format_markdown_report, format_jsonl_report):
+        out = render(report)
+        assert "\x1b" not in out and "\u2028" not in out and "\r" not in out, render.__name__
+        assert not any(line.startswith("##forged") for line in out.splitlines())
+    resources = [json.loads(r).get("resource", "") for r in format_jsonl_report(report).split("\n")]
+    assert all(r.isprintable() for r in resources)
 
 
 @pytest.mark.parametrize("separator", ["\u2028", "\u2029", "\x85", "\x0c", "\x1c", "\r"])

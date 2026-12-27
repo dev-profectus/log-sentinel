@@ -12,7 +12,7 @@ from dataclasses import dataclass, replace
 from urllib.parse import unquote
 
 from log_sentinel.models import SEVERITY_RANK, Alert, LogEvent, Severity
-from log_sentinel.parsers import MAX_FIELD_LEN
+from log_sentinel.parsers import MAX_FIELD_LEN, _clean_field
 
 IPNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
 
@@ -245,8 +245,11 @@ def auth_endpoint(uri: str) -> str | None:
     Whole segments only, so '/authors' and '/tokens-guide' are not. No pattern matching: the
     cost is linear in the URI length.
     """
-    path = unquote(uri.split("?", 1)[0].split("#", 1)[0]).replace("\\", "/").lower()
-    segments = [s for s in path.split("/") if s]
+    # Decoding brings back line breaks and escape codes, and the path is printed in reports.
+    decoded = _clean_field(unquote(uri.split("?", 1)[0].split("#", 1)[0]), None)
+    path = decoded.replace("\\", "/").lower()
+    # Java servers drop ";name=value" from a segment before they route the request.
+    segments = [name for s in path.split("/") if (name := s.split(";", 1)[0])]
     if any(s in _AUTH_SEGMENTS or s.startswith("phpmyadmin") for s in segments):
         return "/" + "/".join(segments)
     return None
