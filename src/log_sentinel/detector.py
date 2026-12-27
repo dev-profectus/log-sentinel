@@ -82,6 +82,36 @@ def _is_allowlisted(ip_str: str, networks: list[IPNetwork]) -> bool:
     return any(addr in net for net in networks)
 
 
+# Ranges where one /64 holds unrelated machines: LAN and tunnel addresses stay one by one.
+_UNGROUPED_V6: tuple[ipaddress.IPv6Network, ...] = tuple(
+    ipaddress.IPv6Network(net)
+    for net in ("::/8", "fc00::/7", "fe80::/10", "ff00::/8", "64:ff9b::/96", "2001::/32")
+)
+
+
+def source_key(ip_str: str) -> str:
+    """What the brute-force and scan rules count by: an IPv4 address, or an IPv6 /64.
+
+    A client picks any address inside its own /64, so counting each one apart lets it stay
+    under every threshold. '::/8' holds the IPv4-mapped addresses, which are IPv4 clients.
+    """
+    if ":" not in ip_str:
+        return ip_str
+    try:
+        address = ipaddress.IPv6Address(ip_str.split("%", 1)[0])
+    except ValueError:
+        return ip_str
+    if any(address in net for net in _UNGROUPED_V6):
+        return ip_str
+    return str(ipaddress.IPv6Network((int(address) >> 64 << 64, 64)))
+
+
+def _label(key: str, events: Iterable[LogEvent]) -> str:
+    """The one address behind these events, or the /64 when there are several."""
+    addresses = {event.src_ip for event in events}
+    return addresses.pop() if len(addresses) == 1 else key
+
+
 # Probed paths whose content is a secret or the source tree: a 2xx answer means it was served.
 SECRET_PATHS: frozenset[str] = frozenset(
     {
@@ -462,27 +492,28 @@ def detect_alerts(
     for idx, ev in enumerate(events):
         if _is_allowlisted(ev.src_ip, allow_nets):
             continue
+        key = source_key(ev.src_ip)
         if ev.event_type == "ssh_failed":
-            ssh_fails[ev.src_ip].append((idx, ev))
+            ssh_fails[key].append((idx, ev))
         elif ev.event_type == "ssh_accepted":
-            ssh_accepts[ev.src_ip].append((idx, ev))
+            ssh_accepts[key].append((idx, ev))
             if ev.target.lower() == "root":
                 root_logins[ev.src_ip].append(ev)
         elif ev.event_type == "ufw_block":
-            ufw_blocks[ev.src_ip].append(ev)
+            ufw_blocks[key].append(ev)
         elif ev.event_type == "http_request":
             uri = ev.uri or ev.target
             if ev.status in ("401", "403", "404"):
-                http_errors[ev.src_ip].append(ev)
+                http_errors[key].append(ev)
                 if ev.status == "404":
                     # Keyed by path alone, so that '?x=1' and '?x=2' are one resource.
                     path = uri.split("?", 1)[0].split("#", 1)[0]
-                    not_found_paths[ev.src_ip].append(replace(ev, target=path))
+                    not_found_paths[key].append(replace(ev, target=path))
             elif len(ev.status) == 3 and ev.status.startswith("5"):
                 server_errors[ev.host].append(ev)
             # Any status counts: a 200 on /.env is worse than a 404.
             if (probed := sensitive_path_probe(uri)) is not None:
-                path_probes[ev.src_ip].append((probed, ev))
+                path_probes[key].append((probed, ev))
                 if probed in SECRET_PATHS and ev.status.startswith("2"):
                     secrets_served[ev.src_ip].append((probed, ev))
             if families := exploit_payload_families(uri):
@@ -490,7 +521,7 @@ def detect_alerts(
             if targets_cloud_metadata(uri):
                 ssrf_hits[ev.src_ip].append(ev)
             if ev.status in ("401", "403") and (endpoint := auth_endpoint(uri)) is not None:
-                auth_fails[(ev.src_ip, endpoint)].append(ev)
+                auth_fails[(key, endpoint)].append(ev)
         elif ev.event_type in ("dns_blocked", "dns_allowed"):
             if ev.event_type == "dns_blocked":
                 dns_blocks[ev.src_ip].append(ev)
@@ -504,9 +535,10 @@ def detect_alerts(
             sudo_fails[ev.target].append(ev)
 
     # LS001: SSH brute-force / credential stuffing
-    for ip, indexed_fails in ssh_fails.items():
+    for key, indexed_fails in ssh_fails.items():
         burst = _densest_window([ev for _, ev in indexed_fails], cfg.window_seconds)
         if len(burst) >= cfg.ssh_fail_threshold:
+            ip = _label(key, burst)
             users = sorted({e.target for e in burst})
             alerts.append(
                 Alert(
@@ -524,13 +556,15 @@ def detect_alerts(
             )
 
     # LS002: Possible SSH compromise (repeated failures followed by Accepted)
-    for ip, indexed_accepts in ssh_accepts.items():
+    for key, indexed_accepts in ssh_accepts.items():
         fail_count = _correlated_prior_failures(
-            ssh_fails.get(ip, []),
+            ssh_fails.get(key, []),
             indexed_accepts,
             cfg.window_seconds,
         )
         if fail_count >= cfg.ssh_compromise_min_fails:
+            # The address that got in is the one to act on.
+            ip = _label(key, [ev for _, ev in indexed_accepts])
             users = sorted({ev.target for _, ev in indexed_accepts})
             alerts.append(
                 Alert(
@@ -548,10 +582,11 @@ def detect_alerts(
             )
 
     # LS003: UFW multi-port reconnaissance / port scan
-    for ip, blocks in ufw_blocks.items():
+    for key, blocks in ufw_blocks.items():
         burst = _densest_distinct_target_window(blocks, cfg.window_seconds)
         ports = {e.target for e in burst}
         if len(ports) >= cfg.ufw_port_scan_threshold:
+            ip = _label(key, burst)
             sample = ", ".join(sorted(ports)[:6])
             alerts.append(
                 Alert(
@@ -569,9 +604,10 @@ def detect_alerts(
             )
 
     # LS004: Reverse-proxy HTTP 401/403/404 probing burst
-    for ip, errs in http_errors.items():
+    for key, errs in http_errors.items():
         burst = _densest_window(errs, cfg.window_seconds)
         if len(burst) >= cfg.http_error_burst_threshold:
+            ip = _label(key, burst)
             uris = sorted({e.target for e in burst})[:4]
             alerts.append(
                 Alert(
@@ -630,9 +666,10 @@ def detect_alerts(
             )
 
     # LS007: Caddy probing of sensitive paths (secrets, VCS, admin panels)
-    for ip, probes in path_probes.items():
+    for key, probes in path_probes.items():
         burst = _densest_window([ev for _, ev in probes], cfg.window_seconds)
         if len(burst) >= cfg.http_sensitive_path_threshold:
+            ip = _label(key, burst)
             in_burst = {id(ev) for ev in burst}
             paths = sorted({p for p, ev in probes if id(ev) in in_burst})
             alerts.append(
@@ -731,12 +768,13 @@ def detect_alerts(
 
     # LS011: password spraying / user enumeration (many distinct accounts from one source).
     # LS001 counts attempts; this counts accounts, so one hammered user never matches.
-    for ip, indexed_fails in ssh_fails.items():
+    for key, indexed_fails in ssh_fails.items():
         burst = _densest_distinct_target_window(
             [ev for _, ev in indexed_fails], cfg.window_seconds
         )
         users = sorted({e.target for e in burst})
         if len(users) >= cfg.ssh_spray_user_threshold:
+            ip = _label(key, burst)
             alerts.append(
                 Alert(
                     rule_id="LS011",
@@ -759,10 +797,11 @@ def detect_alerts(
 
     # LS012: path enumeration (directory brute-forcing). LS004 counts error responses; this
     # counts different missing paths, so one broken link requested often never matches.
-    for ip, misses in not_found_paths.items():
+    for key, misses in not_found_paths.items():
         burst = _densest_distinct_target_window(misses, cfg.window_seconds)
         paths = sorted({e.target for e in burst})
         if len(paths) >= cfg.http_enum_path_threshold:
+            ip = _label(key, burst)
             shown = ", ".join(path[:MAX_FIELD_LEN] for path in paths[:4])
             alerts.append(
                 Alert(
@@ -861,9 +900,10 @@ def detect_alerts(
 
     # LS016: many refused logins on one endpoint. LS004 counts errors on any path; this one
     # says which door is being tried.
-    for (ip, endpoint), fails in auth_fails.items():
+    for (key, endpoint), fails in auth_fails.items():
         burst = _densest_window(fails, cfg.window_seconds or cfg.http_auth_window_seconds)
         if len(burst) >= cfg.http_auth_fail_threshold:
+            ip = _label(key, burst)
             shown = endpoint[:MAX_FIELD_LEN]
             alerts.append(
                 Alert(

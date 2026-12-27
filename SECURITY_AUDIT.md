@@ -69,5 +69,5 @@ with a test that fails without the fix (`tests/test_security_audit.py`).
 ## Known limits
 
 - Counts start again with every batch. An attacker who stays under the thresholds in each one is not reported.
-- Rules count by address, so a client that changes address inside its own IPv6 network is seen as many clients.
+- IPv6 clients are counted by `/64` (since 1.8.0): one that holds a larger prefix can still look like many clients, and different people inside one `/64` count as one.
 - `/rules`, `/metrics` and `/health` need no key. They hold no addresses, user names or log lines.

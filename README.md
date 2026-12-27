@@ -43,6 +43,9 @@ flowchart LR
 
 ---
 
+### IPv6 clients
+`LS001`–`LS004`, `LS007`, `LS011`, `LS012` and `LS016` count an IPv6 client by its `/64`, since it can pick any address inside it. An alert names the address when there is only one, and the prefix when there are several. Link-local, unique local (`fc00::/7`), IPv4-mapped, NAT64 and Teredo addresses are counted one by one, and IPv4 is unchanged.
+
 ## Quick Start
 
 ### CLI (Zero Dependencies)
