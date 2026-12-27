@@ -1,6 +1,8 @@
 # Changelog
 
 ## [Unreleased]
+
+## [1.8.0] - 2026-12-27
 ### Added
 - `--state` and `--state-window` (default 3600 s): the CLI remembers events between runs, so that a slow attack spread over batches is counted. `LOG_SENTINEL_STATE_WINDOW_SECONDS` does the same in the API, in memory. Without them nothing changes.
 
