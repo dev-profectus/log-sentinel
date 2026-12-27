@@ -1,6 +1,8 @@
 # Changelog
 
 ## [Unreleased]
+### Security
+- An access-log line whose user name holds an escaped quote, as Apache writes it, was dropped, so those requests escaped every rule.
 
 ## [1.7.0] - 2026-12-26
 ### Added

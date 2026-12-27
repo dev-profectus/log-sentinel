@@ -360,7 +360,8 @@ def parse_json_line(line: str, expected_source: str = "auto") -> LogEvent | None
 # client sends, so the first bare quote opens the request, and the time right before it is the
 # server's own, whatever a Basic auth user name pretends to be.
 COMBINED_RE = re.compile(
-    r"(?P<ip>[0-9A-Fa-f:.]{2,45}) \S+ [^\"]* "
+    # The user name may hold an escaped quote (Apache writes \"), never a bare one.
+    r"(?P<ip>[0-9A-Fa-f:.]{2,45}) \S+ [^\"\\]*(?:\\.[^\"\\]*)* "
     r"\[(?P<day>\d{2})/(?P<mon>[A-Z][a-z]{2})/(?P<year>\d{4}):"
     r"(?P<h>\d{2}):(?P<m>\d{2}):(?P<s>\d{2}) (?P<tz>[+-]\d{4})\] "
     r'"(?P<request>[^"\\]*(?:\\.[^"\\]*)*)" (?P<status>\d{3}) (?:\d+|-)(?=\s|$)',
