@@ -17,6 +17,7 @@ from log_sentinel.models import AnalysisReport, Severity
 from log_sentinel.ollama_client import OllamaError, summarize_alerts
 from log_sentinel.parsers import parse_log_file
 from log_sentinel.sarif import report_to_sarif
+from log_sentinel.state import DEFAULT_STATE_WINDOW, EventWindow, StateError
 
 
 def format_text_report(report: AnalysisReport, ai_summary: str | None = None) -> str:
@@ -161,6 +162,21 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional sliding correlation window in seconds (e.g. 300).",
     )
     parser.add_argument(
+        "--state",
+        type=Path,
+        default=None,
+        help=(
+            "Remember events in this file between runs, to catch slow attacks. It holds "
+            "addresses and user names."
+        ),
+    )
+    parser.add_argument(
+        "--state-window",
+        type=int,
+        default=DEFAULT_STATE_WINDOW,
+        help=f"Seconds that --state remembers (default: {DEFAULT_STATE_WINDOW}).",
+    )
+    parser.add_argument(
         "--ssh-threshold",
         type=int,
         default=5,
@@ -228,7 +244,22 @@ def main(argv: list[str] | None = None) -> int:
         # Exit 2, not a traceback (exit 1 would read as "alerts found" under --fail-on).
         print(f"Error: Cannot read log file {args.target}: {exc.strerror or exc}", file=sys.stderr)
         return 2
-    alerts = detect_alerts(events, thresholds=thresholds)
+    if args.state is None:
+        alerts = detect_alerts(events, thresholds=thresholds)
+    else:
+        # A state file named as the log or the report would be overwritten.
+        others = [p.resolve() for p in (args.target, args.output) if p is not None]
+        if args.state.resolve() in others:
+            print("Error: --state must be a file of its own", file=sys.stderr)
+            return 2
+        try:
+            window = EventWindow(args.state_window)
+            window.load(args.state)
+            alerts = window.analyze(events, thresholds)
+            window.save(args.state)
+        except StateError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
     report = AnalysisReport(
         target=str(args.target),
         events_parsed=len(events),

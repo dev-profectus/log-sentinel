@@ -22,6 +22,7 @@ from log_sentinel.limits import AnalyzeGuard, valid_api_key
 from log_sentinel.models import Alert
 from log_sentinel.ollama_client import OllamaError, summarize_alerts
 from log_sentinel.parsers import parse_lines
+from log_sentinel.state import EventWindow
 
 DEFAULT_OLLAMA_URL = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434")
 DEFAULT_OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:3b")
@@ -298,6 +299,18 @@ def prometheus_metrics() -> PlainTextResponse:
     )
 
 
+def _event_window() -> EventWindow | None:
+    """The in-memory window, when LOG_SENTINEL_STATE_WINDOW_SECONDS asks for one."""
+    raw = os.getenv("LOG_SENTINEL_STATE_WINDOW_SECONDS", "").strip()
+    # A wrong value stops the server: silently staying stateless would hide slow attacks.
+    return EventWindow(int(raw)) if raw else None
+
+
+# Shared by every request of this process; with several workers, each has its own.
+_WINDOW = _event_window()
+_WINDOW_LOCK = threading.Lock()
+
+
 def _analyze_logs(req: AnalyzeRequest) -> tuple[int, list[Alert]]:
     """Parse the batch and run the rules; return how many events it had, and the alerts."""
     thresholds = DetectionThresholds(
@@ -306,7 +319,10 @@ def _analyze_logs(req: AnalyzeRequest) -> tuple[int, list[Alert]]:
     )
     # Not splitlines(): it also splits at characters that a client can put inside a line.
     events = parse_lines(req.logs.split("\n"), source=req.source)
-    return len(events), detect_alerts(events, thresholds=thresholds)
+    if _WINDOW is None:
+        return len(events), detect_alerts(events, thresholds=thresholds)
+    with _WINDOW_LOCK:
+        return len(events), _WINDOW.analyze(events, thresholds)
 
 
 @app.post("/analyze")

@@ -128,6 +128,22 @@ LOG_SENTINEL_API_KEY="your-random-secret" uvicorn log_sentinel.api:app --host 12
 
 ---
 
+### Slow attacks across batches
+By default every batch is judged on its own. To count what is spread over many:
+
+```bash
+# Run it from cron or a timer: the file remembers the last hour
+log-sentinel /var/log/auth.log --state /var/lib/log-sentinel/state.json --state-window 3600
+# API: keep the window in memory
+LOG_SENTINEL_STATE_WINDOW_SECONDS=3600 uvicorn log_sentinel.api:app --host 127.0.0.1
+```
+
+- The thresholds apply to everything inside the window (`--window-seconds` still narrows each rule), so a longer window also reports more ordinary noise.
+- An alert is returned while its source keeps acting; lines read again count once.
+- Kept: only events a rule can count, at most 200 per source and 20 000 in all. A flood from very many sources can still push out the oldest.
+- The state file holds addresses, user names and request paths; it is written with owner-only permissions where the system supports them. Two runs at the same time on one file lose one of the batches.
+- The API window is per process, shared by every client of it, and empty after a restart.
+
 ### API Limits
 
 `POST /analyze` checks the key and the size before it reads the body. Two analyses run at a time and up to ten requests are accepted at once.

@@ -68,6 +68,6 @@ with a test that fails without the fix (`tests/test_security_audit.py`).
 
 ## Known limits
 
-- Counts start again with every batch. An attacker who stays under the thresholds in each one is not reported.
+- Unless a window is asked for (`--state`, `LOG_SENTINEL_STATE_WINDOW_SECONDS`), counts start again with every batch. An attacker slower than the window, or with very many sources to push events out of it, is still not reported.
 - IPv6 clients are counted by `/64` (since 1.8.0): one that holds a larger prefix can still look like many clients, and different people inside one `/64` count as one.
 - `/rules`, `/metrics` and `/health` need no key. They hold no addresses, user names or log lines.

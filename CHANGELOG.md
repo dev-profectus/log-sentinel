@@ -1,6 +1,9 @@
 # Changelog
 
 ## [Unreleased]
+### Added
+- `--state` and `--state-window` (default 3600 s): the CLI remembers events between runs, so that a slow attack spread over batches is counted. `LOG_SENTINEL_STATE_WINDOW_SECONDS` does the same in the API, in memory. Without them nothing changes.
+
 ### Changed
 - The brute-force and scan rules (`LS001`–`LS004`, `LS007`, `LS011`, `LS012`, `LS016`) count an IPv6 client by its `/64`; `src_ip` is the prefix when several of its addresses are behind an alert. IPv4 is unchanged.
 ### Security
