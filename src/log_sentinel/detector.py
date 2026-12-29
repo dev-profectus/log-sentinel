@@ -79,7 +79,9 @@ def _is_allowlisted(ip_str: str, networks: list[IPNetwork]) -> bool:
         addr = ipaddress.ip_address(ip_str)
     except ValueError:
         return False
-    return any(addr in net for net in networks)
+    # A dual-stack service logs an IPv4 client as '::ffff:192.0.2.1'.
+    mapped = getattr(addr, "ipv4_mapped", None)
+    return any(addr in net or (mapped is not None and mapped in net) for net in networks)
 
 
 # Ranges where one /64 holds unrelated machines: LAN and tunnel addresses stay one by one.
@@ -93,7 +95,7 @@ def source_key(ip_str: str) -> str:
     """What the brute-force and scan rules count by: an IPv4 address, or an IPv6 /64.
 
     A client picks any address inside its own /64, so counting each one apart lets it stay
-    under every threshold. '::/8' holds the IPv4-mapped addresses, which are IPv4 clients.
+    under every threshold. An IPv4-mapped address ('::ffff:192.0.2.1') is that IPv4 client.
     """
     if ":" not in ip_str:
         return ip_str
@@ -101,6 +103,8 @@ def source_key(ip_str: str) -> str:
         address = ipaddress.IPv6Address(ip_str.split("%", 1)[0])
     except ValueError:
         return ip_str
+    if address.ipv4_mapped is not None:
+        return str(address.ipv4_mapped)
     if any(address in net for net in _UNGROUPED_V6):
         return ip_str
     return str(ipaddress.IPv6Network((int(address) >> 64 << 64, 64)))

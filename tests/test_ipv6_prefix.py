@@ -69,6 +69,19 @@ def test_addresses_of_unrelated_machines_stay_apart(addresses: list[str]) -> Non
     assert found([failed(n, ip=ip) for n, ip in enumerate(addresses)]) == {}
 
 
+def test_a_mapped_address_is_the_ipv4_client_it_holds() -> None:
+    lines = [failed(n, ip="192.0.2.1" if n % 2 else "::ffff:192.0.2.1") for n in range(5)]
+    assert found(lines) == {"LS001": "192.0.2.1"}
+    assert source_key("::FFFF:c000:201") == "192.0.2.1"
+
+
+def test_the_allowlist_knows_a_mapped_address() -> None:
+    lines = [failed(n, ip="::ffff:192.0.2.1") for n in range(5)]
+    assert found(lines, allow=("192.0.2.0/24",)) == {}
+    assert found(lines, allow=("::ffff:192.0.2.0/120",)) == {}
+    assert found(lines, allow=("198.51.100.0/24",)) == {"LS001": "::ffff:192.0.2.1"}
+
+
 def test_an_allowed_address_does_not_count_in_its_prefix() -> None:
     lines = [failed(n, ip=ip) for n, ip in enumerate(ROTATING[:5])]
     assert found(lines, allow=(ROTATING[0],)) == {}
