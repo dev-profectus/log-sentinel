@@ -1,6 +1,14 @@
 # Changelog
 
 ## [Unreleased]
+### Security
+Findings of the 2026-12-29 review in [SECURITY_AUDIT.md](SECURITY_AUDIT.md). S8 to S12 only matter with `--state` or `LOG_SENTINEL_STATE_WINDOW_SECONDS`.
+- **S8:** requests with long non-ASCII paths could make the state file larger than the limit it is read with, and every later run failed. What is remembered of a path is bounded by its written size, and the file never passes the limit.
+- **S9:** with a full window every batch took seconds, however small. Only the past of the sources, users and hosts in the batch is judged again.
+- **S10:** the state is saved after the report. A report that could not be written used to lose its alerts for good.
+- **S11:** an event dated more than a day ahead is judged but no longer remembered; it never expired.
+- **S12:** an absurdly large number in the state file is an error (exit code 2) instead of a crash.
+- **S13:** an IPv4-mapped address (`::ffff:192.0.2.1`) counts as the IPv4 client it holds, and an IPv4 allowlist entry covers it.
 
 ## [1.8.0] - 2026-12-27
 ### Added
