@@ -17,7 +17,8 @@ with a test that fails without the fix (`tests/test_security_audit.py`).
 | S7 | P3 | The sudo failures of two users looked like the same alert | The alert names the user |
 
 A second review on 2026-12-29 covered what 1.8.0 added: the state file, the window in the API and the IPv6 `/64` grouping. **Version 1.8.0
-is affected by S8 to S13**, and S8 to S12 only when a window is asked for.
+is affected by S8 to S13**, and S8 to S12 only when a window is asked for. All of them are fixed in 1.8.1,
+each with a test that fails without the fix.
 
 | Id | Severity | Finding | Fix |
 | :- | :------: | :------ | :-- |

@@ -1,6 +1,8 @@
 # Changelog
 
 ## [Unreleased]
+
+## [1.8.1] — 2026-12-29
 ### Security
 Findings of the 2026-12-29 review in [SECURITY_AUDIT.md](SECURITY_AUDIT.md). S8 to S12 only matter with `--state` or `LOG_SENTINEL_STATE_WINDOW_SECONDS`.
 - **S8:** requests with long non-ASCII paths could make the state file larger than the limit it is read with, and every later run failed. What is remembered of a path is bounded by its written size, and the file never passes the limit.
