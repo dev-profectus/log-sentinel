@@ -10,6 +10,7 @@ import hashlib
 import json
 import math
 import os
+import sys
 import tempfile
 import time
 from collections import Counter, defaultdict
@@ -36,12 +37,22 @@ MAX_STATE_URI = 2048
 MAX_STATE_BYTES = 64 * 1024 * 1024
 # A line dated in the future must not push everything else out of the window.
 MAX_CLOCK_SKEW = 300.0
+# Local time read as UTC is hours ahead. Beyond a day the date is wrong, and would never expire.
+MAX_FUTURE = 86_400.0
 _VERSION = 1
 _TEXT_FIELDS = tuple(f.name for f in fields(LogEvent) if f.name not in ("timestamp", "repeat"))
 
 
 class StateError(ValueError):
     """Raised when a state file cannot be read or written."""
+
+
+def _short(uri: str) -> str:
+    """Cut a URI so that neither its JSON (up to 12 bytes per character) nor its memory grows."""
+    uri = uri[:MAX_STATE_URI]
+    while max(len(json.dumps(uri)), sys.getsizeof(uri)) > MAX_STATE_URI + 128:
+        uri = uri[: len(uri) // 2]
+    return uri
 
 
 def _counts(event: LogEvent, cfg: DetectionThresholds) -> bool:
@@ -121,12 +132,23 @@ class EventWindow:
             (mark, e if e.timestamp is not None else replace(e, timestamp=now))
             for mark, e in new
         ]
-        past = [(m, e) for m, e in self.entries if (e.timestamp or 0.0) >= oldest]
+        latest = wall + MAX_FUTURE
+        past = [(m, e) for m, e in self.entries if oldest <= (e.timestamp or 0.0) <= latest]
 
-        alerts = detect_alerts([e for _, e in (*past, *new)], thresholds=cfg)
-        sources = {e.src_ip for _, e in new} | {source_key(e.src_ip) for _, e in new}
+        keys = {source_key(e.src_ip) for _, e in new}
+        sources = {e.src_ip for _, e in new} | keys
         users = {e.target for _, e in new if e.event_type == "sudo_failed"}
         hosts = {e.host or "unknown host" for _, e in new if e.status.startswith("5")}
+        # Only the past that can matter to this batch: judging all of it takes seconds when full.
+        related = [e for _, e in past if source_key(e.src_ip) in keys]
+        related += [
+            replace(e, target="/", uri="/")  # LS010 counts errors, whatever was asked for
+            for _, e in past
+            if e.status.startswith("5")
+            and (e.host or "unknown host") in hosts
+            and source_key(e.src_ip) not in keys
+        ]
+        alerts = detect_alerts([*related, *(e for _, e in new)], thresholds=cfg)
         active = [
             alert
             for alert in alerts
@@ -139,8 +161,12 @@ class EventWindow:
             )
         ]
 
-        small = [(m, replace(e, raw="", uri=e.uri[:MAX_STATE_URI])) for m, e in new]
-        self.entries = _capped([*past, *(x for x in small if (x[1].timestamp or 0.0) >= oldest)])
+        small = [
+            (m, replace(e, raw="", uri=_short(e.uri)))
+            for m, e in new
+            if oldest <= (e.timestamp or 0.0) <= latest
+        ]
+        self.entries = _capped([*past, *small])
         return active
 
     def load(self, path: Path) -> None:
@@ -158,24 +184,31 @@ class EventWindow:
             self.entries = [_entry(item) for item in data["events"][-MAX_STATE_EVENTS:]]
         except StateError:
             raise
-        except (OSError, ValueError, KeyError, TypeError, RecursionError) as exc:
+        except (
+            OSError, ValueError, KeyError, TypeError, OverflowError, RecursionError
+        ) as exc:
             raise StateError(f"cannot read the state file {path}: {type(exc).__name__}") from exc
 
     def save(self, path: Path) -> None:
         """Replace the state file in one step, readable by its owner only."""
         if path.is_symlink():
             raise StateError(f"will not write through a symbolic link: {path}")
-        payload = {
-            "tool": "log-sentinel",
-            "version": _VERSION,
-            "events": [{**asdict(event), "id": mark} for mark, event in self.entries],
-        }
+        # Newest first, and only what load() accepts: a larger file would stop every later run.
+        events: list[str] = []
+        room = MAX_STATE_BYTES - 1024
+        for mark, event in reversed(self.entries):
+            text = json.dumps({**asdict(event), "id": mark})
+            room -= len(text) + 2
+            if room < 0:
+                break
+            events.append(text)
+        head = json.dumps({"tool": "log-sentinel", "version": _VERSION})[:-1]
         temporary = None
         try:
             # mkstemp creates the file with mode 0600: it holds addresses and user names.
             handle, temporary = tempfile.mkstemp(dir=path.parent, prefix=".state-")
             with os.fdopen(handle, "w", encoding="ascii") as stream:
-                json.dump(payload, stream)
+                stream.write(f'{head}, "events": [{", ".join(reversed(events))}]}}')
             os.replace(temporary, path)
         except OSError as exc:
             if temporary and os.path.exists(temporary):

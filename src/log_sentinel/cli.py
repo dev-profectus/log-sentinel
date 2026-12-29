@@ -244,6 +244,7 @@ def main(argv: list[str] | None = None) -> int:
         # Exit 2, not a traceback (exit 1 would read as "alerts found" under --fail-on).
         print(f"Error: Cannot read log file {args.target}: {exc.strerror or exc}", file=sys.stderr)
         return 2
+    window: EventWindow | None = None
     if args.state is None:
         alerts = detect_alerts(events, thresholds=thresholds)
     else:
@@ -256,7 +257,6 @@ def main(argv: list[str] | None = None) -> int:
             window = EventWindow(args.state_window)
             window.load(args.state)
             alerts = window.analyze(events, thresholds)
-            window.save(args.state)
         except StateError as exc:
             print(f"Error: {exc}", file=sys.stderr)
             return 2
@@ -305,6 +305,14 @@ def main(argv: list[str] | None = None) -> int:
             return 2
     else:
         print(rendered)
+
+    if window is not None:
+        # Last: what is remembered is not reported again, so the report must be out by now.
+        try:
+            window.save(args.state)
+        except StateError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
 
     if args.fail_on != "none":
         threshold = Severity(args.fail_on.upper())

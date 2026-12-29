@@ -105,6 +105,14 @@ def test_a_broken_state_file_is_an_error_and_is_left_alone(tmp_path: Path, conte
     assert store.read_text(encoding="utf-8") == content
 
 
+def test_a_report_that_was_not_written_is_made_again(tmp_path: Path) -> None:
+    log, store = tmp_path / "auth.log", tmp_path / "state.json"
+    log.write_text("\n".join(failed(n) for n in range(5)) + "\n", encoding="utf-8")
+    # A folder where the report should go: the write fails.
+    assert main([str(log), "--state", str(store), "--output", str(tmp_path)]) == 2
+    assert main([str(log), "--state", str(store)]) == 1
+
+
 def test_the_state_may_not_be_the_log(tmp_path: Path) -> None:
     log = tmp_path / "auth.log"
     log.write_text(failed(1) + "\n", encoding="utf-8")
